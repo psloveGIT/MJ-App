@@ -207,6 +207,7 @@ export const UsersPlugin: React.FC<PluginComponentProps> = ({ currentUser }) => 
               className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#0F3D3E] focus:bg-white"
             >
               <option value="BRANCH_USER">کاربر انبار شعبه (بدون دسترسی قیمت)</option>
+              <option value="MARKETER">بازاریاب (فقط ثبت سفارش، بدون دسترسی انبار و قیمت)</option>
               <option value="ADMIN">مدیر کل (دسترسی کامل)</option>
             </select>
           </div>
@@ -309,11 +310,17 @@ export const UsersPlugin: React.FC<PluginComponentProps> = ({ currentUser }) => 
                       {u.username}
                     </td>
                     <td className="py-3.5 px-4 text-xs">
-                      {u.role === 'ADMIN' ? 'مدیر کل' : 'کاربر انبار شعبه'}
+                      {u.role === 'ADMIN'
+                        ? 'مدیر کل'
+                        : u.role === 'MARKETER'
+                          ? 'بازاریاب'
+                          : 'کاربر انبار شعبه'}
                     </td>
                     <td className="py-3.5 px-4 text-xs text-[#64645F]">
                       {u.role === 'ADMIN' ? (
                         <span>همه انبارها</span>
+                      ) : u.role === 'MARKETER' ? (
+                        <span>فقط ثبت سفارش (بدون دسترسی انبار)</span>
                       ) : (
                         <div className="flex flex-wrap gap-2">
                           {branchWarehouses.map((wh) => {

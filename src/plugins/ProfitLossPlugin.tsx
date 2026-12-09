@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { AlertCircle, Check, Printer } from 'lucide-react';
+import { AlertCircle, Check, Printer, RotateCcw } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   calculateProfitLoss,
@@ -32,10 +32,9 @@ export const ProfitLossPlugin: React.FC<PluginComponentProps> = ({
     [state, startDate, endDate],
   );
 
-  const handleSaveInlinePrice = (invoiceId: string, itemId: string) => {
+  const handleSaveInlinePrice = (invoiceId: string, itemId: string, rowKey: string) => {
     setInlineError(null);
-    const key = `${invoiceId}_${itemId}`;
-    const raw = inlinePrices[key] ?? '';
+    const raw = inlinePrices[rowKey] ?? '';
     const num = Number(raw);
     if (!Number.isFinite(num) || num <= 0) {
       setInlineError('لطفاً مبلغ معتبر و بزرگ‌تر از صفر به تومان وارد کنید.');
@@ -46,10 +45,10 @@ export const ProfitLossPlugin: React.FC<PluginComponentProps> = ({
       setInlineError(res.error ?? 'خطا در ذخیره قیمت فروش.');
       return;
     }
-    setSavedRowKey(key);
+    setSavedRowKey(rowKey);
     setInlinePrices((prev) => {
       const next = { ...prev };
-      delete next[key];
+      delete next[rowKey];
       return next;
     });
   };
@@ -104,7 +103,7 @@ export const ProfitLossPlugin: React.FC<PluginComponentProps> = ({
         </button>
       </div>
 
-      {/* Refinement #2 Notice Banner for Unpriced Branch Sales */}
+      {/* Notice Banner for Unpriced Branch Sales */}
       {summary.pendingPriceCount > 0 && (
         <div
           role="status"
@@ -124,7 +123,11 @@ export const ProfitLossPlugin: React.FC<PluginComponentProps> = ({
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="bg-white border border-[#E6E4DD] rounded-xl p-5">
           <div className="text-xs text-[#64645F]">
-            مجموع درآمد فروش ({formatNumber(summary.pricedCount)} ردیف قیمت‌گذاری‌شده)
+            مجموع درآمد خالص ({formatNumber(summary.pricedCount)} فروش
+            {summary.confirmedReturnCount > 0
+              ? ` · کسر ${formatNumber(summary.confirmedReturnCount)} عودت`
+              : ''}
+            )
           </div>
           <div className="text-xl font-bold text-[#18181B] tabular-nums mt-2">
             {formatToman(summary.totalRevenue)}
@@ -132,7 +135,7 @@ export const ProfitLossPlugin: React.FC<PluginComponentProps> = ({
         </div>
 
         <div className="bg-white border border-[#E6E4DD] rounded-xl p-5">
-          <div className="text-xs text-[#64645F]">بهای تمام‌شده کالاهای قیمت‌گذاری‌شده</div>
+          <div className="text-xs text-[#64645F]">بهای تمام‌شده خالص دوره</div>
           <div className="text-xl font-bold text-[#18181B] tabular-nums mt-2">
             {formatToman(summary.totalCost)}
           </div>
@@ -163,11 +166,11 @@ export const ProfitLossPlugin: React.FC<PluginComponentProps> = ({
         </div>
       )}
 
-      {/* Itemized Delivered Sales Table */}
+      {/* Itemized Delivered Sales & Confirmed Returns Table */}
       <div className="bg-white border border-[#E6E4DD] rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-[#E6E4DD] flex items-center justify-between">
           <h3 className="text-sm font-semibold text-[#18181B]">
-            جزئیات اقلام تحویل‌شده به مشتری
+            جزئیات فروش‌های تحویل‌شده و برگشت از فروش‌های تاییدشده
           </h3>
           <span className="text-xs text-[#64645F] tabular-nums">
             {formatNumber(summary.rows.length)} ردیف
@@ -178,8 +181,8 @@ export const ProfitLossPlugin: React.FC<PluginComponentProps> = ({
           <table className="w-full text-right border-collapse">
             <thead>
               <tr className="border-b border-[#E6E4DD] bg-[#F8F7F4] text-xs font-semibold text-[#64645F]">
-                <th className="py-3 px-4 whitespace-nowrap">شماره فاکتور / تاریخ</th>
-                <th className="py-3 px-4 whitespace-nowrap">انبار / مشتری</th>
+                <th className="py-3 px-4 whitespace-nowrap">سند / تاریخ</th>
+                <th className="py-3 px-4 whitespace-nowrap">مشتری / انبار</th>
                 <th className="py-3 px-4 whitespace-nowrap">کالا</th>
                 <th className="py-3 px-3 text-center whitespace-nowrap">تعداد</th>
                 <th className="py-3 px-4 whitespace-nowrap">قیمت خرید واحد</th>
@@ -191,30 +194,57 @@ export const ProfitLossPlugin: React.FC<PluginComponentProps> = ({
               {summary.rows.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-12 text-center text-xs text-[#64645F]">
-                    در بازه تاریخی انتخاب‌شده هیچ فروش تحویل‌شده‌ای ثبت نشده است.
+                    در بازه تاریخی انتخاب‌شده هیچ فروش تحویل‌شده یا عودت تاییدشده‌ای ثبت نشده است.
                   </td>
                 </tr>
               ) : (
                 summary.rows.map((row) => {
-                  const rowKey = `${row.invoiceId}_${row.itemId}`;
+                  const isReturn = row.rowType === 'RETURN';
+
                   return (
                     <tr
-                      key={rowKey}
+                      key={row.rowKey}
                       className={
-                        row.isPendingPrice
-                          ? 'bg-[#FFFBEB]/60'
-                          : savedRowKey === rowKey
-                            ? 'bg-[#ECFDF5]/40'
-                            : 'hover:bg-[#F8F7F4]/60'
+                        isReturn
+                          ? 'bg-[#FEF2F2]/65'
+                          : row.isPendingPrice
+                            ? 'bg-[#FFFBEB]/60'
+                            : savedRowKey === row.rowKey
+                              ? 'bg-[#ECFDF5]/40'
+                              : 'hover:bg-[#F8F7F4]/60'
                       }
                     >
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        <div className="font-latin text-xs font-semibold text-[#18181B]" dir="ltr">
-                          {row.documentNumber}
-                        </div>
-                        <div className="font-latin text-[11px] text-[#64645F] mt-0.5" dir="ltr">
-                          {row.deliveredAt}
-                        </div>
+                        {isReturn ? (
+                          <div className="space-y-0.5">
+                            <div className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#DC2626]">
+                              <RotateCcw className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              <span>عودت از خریدار</span>
+                            </div>
+                            <div className="font-latin text-xs font-semibold text-[#18181B]" dir="ltr">
+                              {row.returnDocumentNumber}
+                            </div>
+                            <div className="text-[11px] text-[#64645F]">
+                              مرجع:{' '}
+                              <span dir="ltr" className="font-latin">
+                                {row.documentNumber}
+                              </span>{' '}
+                              ·{' '}
+                              <span dir="ltr" className="font-latin">
+                                {row.date}
+                              </span>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="font-latin text-xs font-semibold text-[#18181B]" dir="ltr">
+                              {row.documentNumber}
+                            </div>
+                            <div className="font-latin text-[11px] text-[#64645F] mt-0.5" dir="ltr">
+                              {row.date}
+                            </div>
+                          </>
+                        )}
                       </td>
 
                       <td className="py-3.5 px-4">
@@ -224,6 +254,11 @@ export const ProfitLossPlugin: React.FC<PluginComponentProps> = ({
                         <div className="text-[11px] text-[#64645F] mt-0.5">
                           {row.warehouseName}
                         </div>
+                        {isReturn && row.returnReason && (
+                          <div className="text-[11px] text-[#B45309] mt-0.5">
+                            دلیل: {row.returnReason}
+                          </div>
+                        )}
                       </td>
 
                       <td className="py-3.5 px-4 whitespace-nowrap">
@@ -233,16 +268,46 @@ export const ProfitLossPlugin: React.FC<PluginComponentProps> = ({
                       </td>
 
                       <td className="py-3.5 px-3 text-center tabular-nums whitespace-nowrap text-xs">
-                        {formatNumber(row.quantity)} {row.unit}
+                        {isReturn ? (
+                          <span className="font-semibold text-[#DC2626] inline-flex items-baseline gap-1">
+                            <span dir="ltr" className="inline-block">
+                              -{formatNumber(Math.abs(row.quantity))}
+                            </span>
+                            <span>{row.unit}</span>
+                          </span>
+                        ) : (
+                          <div>
+                            <span>
+                              {formatNumber(row.quantity)} {row.unit}
+                            </span>
+                            {row.salePrice === null &&
+                              row.netUnpricedQty !== undefined &&
+                              row.netUnpricedQty < row.quantity && (
+                                <div className="text-[10px] text-[#64645F] mt-0.5">
+                                  مانده خالص: {formatNumber(row.netUnpricedQty)}
+                                </div>
+                              )}
+                          </div>
+                        )}
                       </td>
 
                       <td className="py-3.5 px-4 tabular-nums whitespace-nowrap text-xs text-[#64645F]">
                         {formatToman(row.unitPurchasePrice)}
                       </td>
 
-                      {/* Inline Sale Price Entry for null-priced branch sales (Refinement #2) */}
+                      {/* Sale Price / Inline Entry for null-priced branch sales */}
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        {row.isPendingPrice ? (
+                        {isReturn ? (
+                          row.salePrice !== null ? (
+                            <span className="text-xs font-medium text-[#18181B] tabular-nums">
+                              {formatToman(row.salePrice)}
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-[#64645F]">
+                              فاکتور بدون قیمت ثبت‌شده
+                            </span>
+                          )
+                        ) : row.isPendingPrice ? (
                           <div className="flex flex-col gap-1.5">
                             <span className="text-[11px] font-semibold text-[#B45309]">
                               در انتظار ثبت قیمت فروش
@@ -252,11 +317,11 @@ export const ProfitLossPlugin: React.FC<PluginComponentProps> = ({
                                 type="number"
                                 min={1}
                                 aria-label={`ثبت قیمت فروش واحد برای ${row.productName}`}
-                                value={inlinePrices[rowKey] ?? ''}
+                                value={inlinePrices[row.rowKey] ?? ''}
                                 onChange={(e) =>
                                   setInlinePrices((prev) => ({
                                     ...prev,
-                                    [rowKey]: e.target.value,
+                                    [row.rowKey]: e.target.value,
                                   }))
                                 }
                                 placeholder="قیمت واحد (تومان)"
@@ -265,7 +330,11 @@ export const ProfitLossPlugin: React.FC<PluginComponentProps> = ({
                               <button
                                 type="button"
                                 onClick={() =>
-                                  handleSaveInlinePrice(row.invoiceId, row.itemId)
+                                  handleSaveInlinePrice(
+                                    row.invoiceId,
+                                    row.itemId,
+                                    row.rowKey,
+                                  )
                                 }
                                 aria-label={`ذخیره قیمت فروش ${row.productName}`}
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-[#0F3D3E] hover:bg-[#0A2B2C] rounded-md whitespace-nowrap"
@@ -275,27 +344,54 @@ export const ProfitLossPlugin: React.FC<PluginComponentProps> = ({
                               </button>
                             </div>
                           </div>
+                        ) : row.salePrice === null ? (
+                          <span className="text-[11px] text-[#64645F]">
+                            عودت کامل شده
+                          </span>
                         ) : (
                           <span className="text-xs font-medium text-[#18181B] tabular-nums">
-                            {formatToman(row.salePrice!)}
+                            {formatToman(row.salePrice)}
                           </span>
                         )}
                       </td>
 
+                      {/* Net Profit / Reversal Impact */}
                       <td className="py-3.5 px-4 whitespace-nowrap tabular-nums text-xs font-semibold">
-                        {row.isPendingPrice ? (
+                        {isReturn ? (
+                          row.netProfit !== null ? (
+                            <span
+                              className={`inline-flex items-baseline gap-1 ${
+                                row.netProfit <= 0 ? 'text-[#DC2626]' : 'text-[#047857]'
+                              }`}
+                            >
+                              <span dir="ltr" className="inline-block">
+                                {row.netProfit >= 0 ? '+' : '-'}
+                                {formatNumber(Math.abs(Math.round(row.netProfit)))}
+                              </span>
+                              <span>تومان</span>
+                            </span>
+                          ) : (
+                            <span className="text-[#64645F] font-normal">
+                              کسر از فروش قیمت‌گذاری‌نشده
+                            </span>
+                          )
+                        ) : row.isPendingPrice ? (
                           <span className="text-[#B45309] font-medium">
                             محاسبه پس از ثبت قیمت
+                          </span>
+                        ) : row.netProfit === null ? (
+                          <span className="text-[#64645F] font-normal">
+                            بدون اثر (عودت کامل)
                           </span>
                         ) : (
                           <span
                             className={`inline-flex items-baseline gap-1 ${
-                              row.netProfit! >= 0 ? 'text-[#047857]' : 'text-[#DC2626]'
+                              row.netProfit >= 0 ? 'text-[#047857]' : 'text-[#DC2626]'
                             }`}
                           >
                             <span dir="ltr" className="inline-block">
-                              {row.netProfit! >= 0 ? '+' : '-'}
-                              {formatNumber(Math.abs(Math.round(row.netProfit!)))}
+                              {row.netProfit >= 0 ? '+' : '-'}
+                              {formatNumber(Math.abs(Math.round(row.netProfit)))}
                             </span>
                             <span>تومان</span>
                           </span>

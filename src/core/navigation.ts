@@ -1,6 +1,7 @@
 export type AppRoute =
   | { view: 'HOME' }
   | { view: 'BRANCH_LIST' }
+  | { view: 'ORDER_ENTRY' }
   | { view: 'WAREHOUSE_HUB'; warehouseId: string }
   | { view: 'MODULE'; warehouseId: string; pluginId: string };
 

@@ -8,7 +8,13 @@ import { PrintDocumentModal } from './components/PrintDocumentModal';
 import { WarehouseActionHub } from './components/WarehouseActionHub';
 import { WarehouseSelectorGrid } from './components/WarehouseSelectorGrid';
 import { AppProvider, useApp } from './context/AppContext';
-import { canUserAccessWarehouse, getCartableBadgeCount } from './core/domainLogic';
+import {
+  canUserAccessBranchesHub,
+  canUserAccessOrderEntry,
+  canUserAccessWarehouse,
+  getCartableBadgeCount,
+} from './core/domainLogic';
+import { moduleRegistry } from './core/moduleRegistry';
 import {
   canGoBack,
   createInitialNavStack,
@@ -47,7 +53,13 @@ const AuthenticatedShell: React.FC = () => {
   const currentRoute = getCurrentRoute(navStack);
 
   const navigateTo = (next: AppRoute) => {
-    // Enforce RBAC guard before pushing any route
+    // Enforce strict RBAC guards before pushing any route
+    if (next.view === 'BRANCH_LIST' && !canUserAccessBranchesHub(currentUser)) {
+      return;
+    }
+    if (next.view === 'ORDER_ENTRY' && !canUserAccessOrderEntry(currentUser)) {
+      return;
+    }
     if (next.view === 'WAREHOUSE_HUB' || next.view === 'MODULE') {
       const targetWh = state.warehouses.find((w) => w.id === next.warehouseId);
       if (!targetWh || !canUserAccessWarehouse(currentUser, targetWh)) {
@@ -65,18 +77,24 @@ const AuthenticatedShell: React.FC = () => {
     setNavStack(goHomeRoute());
   };
 
-  const centralPendingCount = centralWarehouse
-    ? getCartableBadgeCount(state, centralWarehouse.id)
-    : 0;
+  const centralPendingCount =
+    currentUser.role === 'ADMIN' && centralWarehouse
+      ? getCartableBadgeCount(state, centralWarehouse.id)
+      : 0;
 
-  const branchPendingTotal = state.warehouses
-    .filter((w) => !w.isCentral && canUserAccessWarehouse(currentUser, w))
-    .reduce((sum, w) => sum + getCartableBadgeCount(state, w.id), 0);
+  const branchPendingTotal = canUserAccessBranchesHub(currentUser)
+    ? state.warehouses
+        .filter((w) => !w.isCentral && canUserAccessWarehouse(currentUser, w))
+        .reduce((sum, w) => sum + getCartableBadgeCount(state, w.id), 0)
+    : 0;
 
   const activeWarehouse =
     currentRoute.view === 'WAREHOUSE_HUB' || currentRoute.view === 'MODULE'
       ? state.warehouses.find((w) => w.id === currentRoute.warehouseId) ?? null
       : null;
+
+  const orderEntryPlugin = moduleRegistry.getGlobalPluginById('order-entry');
+  const OrderEntryComponent = orderEntryPlugin?.component ?? null;
 
   return (
     <div className="min-h-screen bg-[#F8F7F4] text-[#18181B]">
@@ -103,10 +121,20 @@ const AuthenticatedShell: React.FC = () => {
             navigateTo({ view: 'WAREHOUSE_HUB', warehouseId })
           }
           onEnterBranches={() => navigateTo({ view: 'BRANCH_LIST' })}
+          onEnterOrderEntry={() => navigateTo({ view: 'ORDER_ENTRY' })}
         />
       )}
 
-      {currentRoute.view === 'BRANCH_LIST' && (
+      {currentRoute.view === 'ORDER_ENTRY' &&
+        canUserAccessOrderEntry(currentUser) &&
+        OrderEntryComponent && (
+          <OrderEntryComponent
+            currentUser={currentUser}
+            onOpenPrint={setPrintDocument}
+          />
+        )}
+
+      {currentRoute.view === 'BRANCH_LIST' && canUserAccessBranchesHub(currentUser) && (
         <WarehouseSelectorGrid
           onEnterWarehouse={(wh) =>
             navigateTo({ view: 'WAREHOUSE_HUB', warehouseId: wh.id })

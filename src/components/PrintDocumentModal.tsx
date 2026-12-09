@@ -324,7 +324,7 @@ export const PrintDocumentModal: React.FC<PrintDocumentModalProps> = ({
             <table className="w-full text-right border-collapse border border-[#E6E4DD] text-xs">
               <thead>
                 <tr className="bg-[#F8F7F4] border-b border-[#E6E4DD]">
-                  <th className="py-2.5 px-3 border-l border-[#E6E4DD]">فاکتور / تاریخ</th>
+                  <th className="py-2.5 px-3 border-l border-[#E6E4DD]">سند / تاریخ</th>
                   <th className="py-2.5 px-3 border-l border-[#E6E4DD]">مشتری / انبار</th>
                   <th className="py-2.5 px-3 border-l border-[#E6E4DD]">کالا</th>
                   <th className="py-2.5 px-3 border-l border-[#E6E4DD] text-center">تعداد</th>
@@ -334,33 +334,75 @@ export const PrintDocumentModal: React.FC<PrintDocumentModalProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E6E4DD]">
-                {pnlSummary.rows.map((r) => (
-                  <tr key={`${r.invoiceId}_${r.itemId}`}>
-                    <td className="py-2 px-3 border-l border-[#E6E4DD] font-latin" dir="ltr">
-                      {r.documentNumber} ({r.deliveredAt})
-                    </td>
-                    <td className="py-2 px-3 border-l border-[#E6E4DD]">
-                      {r.customerName} · {r.warehouseName}
-                    </td>
-                    <td className="py-2 px-3 border-l border-[#E6E4DD]" dir="ltr">
-                      {r.productName}
-                    </td>
-                    <td className="py-2 px-3 border-l border-[#E6E4DD] text-center tabular-nums">
-                      {formatNumber(r.quantity)}
-                    </td>
-                    <td className="py-2 px-3 border-l border-[#E6E4DD] tabular-nums">
-                      {formatToman(r.unitPurchasePrice)}
-                    </td>
-                    <td className="py-2 px-3 border-l border-[#E6E4DD] tabular-nums">
-                      {r.isPendingPrice
-                        ? 'در انتظار ثبت قیمت فروش'
-                        : formatToman(r.salePrice!)}
-                    </td>
-                    <td className="py-2 px-3 tabular-nums font-semibold">
-                      {r.isPendingPrice ? '—' : formatToman(r.netProfit!)}
-                    </td>
-                  </tr>
-                ))}
+                {pnlSummary.rows.map((r) => {
+                  const isReturn = r.rowType === 'RETURN';
+                  return (
+                    <tr key={r.rowKey} className={isReturn ? 'bg-[#FEF2F2]/60' : ''}>
+                      <td className="py-2 px-3 border-l border-[#E6E4DD]">
+                        {isReturn ? (
+                          <div>
+                            <div className="font-semibold text-[#DC2626]">عودت از خریدار</div>
+                            <div className="font-latin" dir="ltr">
+                              {r.returnDocumentNumber} ({r.date})
+                            </div>
+                            <div className="text-[10px] text-[#64645F]">
+                              مرجع: <span dir="ltr" className="font-latin">{r.documentNumber}</span>
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="font-latin" dir="ltr">
+                            {r.documentNumber} ({r.date})
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2 px-3 border-l border-[#E6E4DD]">
+                        <div>
+                          {r.customerName} · {r.warehouseName}
+                        </div>
+                        {isReturn && r.returnReason && (
+                          <div className="text-[10px] text-[#B45309]">دلیل: {r.returnReason}</div>
+                        )}
+                      </td>
+                      <td className="py-2 px-3 border-l border-[#E6E4DD]" dir="ltr">
+                        {r.productName}
+                      </td>
+                      <td className="py-2 px-3 border-l border-[#E6E4DD] text-center tabular-nums">
+                        {isReturn ? (
+                          <span dir="ltr" className="inline-block font-semibold text-[#DC2626]">
+                            -{formatNumber(Math.abs(r.quantity))}
+                          </span>
+                        ) : (
+                          formatNumber(r.quantity)
+                        )}
+                      </td>
+                      <td className="py-2 px-3 border-l border-[#E6E4DD] tabular-nums">
+                        {formatToman(r.unitPurchasePrice)}
+                      </td>
+                      <td className="py-2 px-3 border-l border-[#E6E4DD] tabular-nums">
+                        {r.salePrice === null
+                          ? isReturn
+                            ? 'فروش قیمت‌گذاری‌نشده'
+                            : r.isPendingPrice
+                              ? 'در انتظار ثبت قیمت فروش'
+                              : 'عودت کامل'
+                          : formatToman(r.salePrice)}
+                      </td>
+                      <td className="py-2 px-3 tabular-nums font-semibold">
+                        {r.netProfit === null ? (
+                          '—'
+                        ) : (
+                          <span className="inline-flex items-baseline gap-1">
+                            <span dir="ltr" className="inline-block">
+                              {r.netProfit >= 0 ? '+' : '-'}
+                              {formatNumber(Math.abs(Math.round(r.netProfit)))}
+                            </span>
+                            <span>تومان</span>
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )}

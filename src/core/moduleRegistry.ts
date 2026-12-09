@@ -1,5 +1,11 @@
 import { getCartableBadgeCount } from './domainLogic';
-import type { AppModulePlugin, User, Warehouse } from './types';
+import type {
+  AppModulePlugin,
+  GlobalModulePlugin,
+  User,
+  Warehouse,
+} from './types';
+import { OrderEntryPlugin } from '../modules/order-entry/OrderEntryPlugin';
 import { CartablePlugin } from '../plugins/CartablePlugin';
 import { InventoryOutPlugin } from '../plugins/InventoryOutPlugin';
 import { ProfitLossPlugin } from '../plugins/ProfitLossPlugin';
@@ -8,12 +14,21 @@ import { UsersPlugin } from '../plugins/UsersPlugin';
 
 class ModuleRegistry {
   private plugins: AppModulePlugin[] = [];
+  private globalPlugins: GlobalModulePlugin[] = [];
 
   register(plugin: AppModulePlugin): void {
     const exists = this.plugins.some((p) => p.id === plugin.id);
     if (!exists) {
       this.plugins.push(plugin);
       this.plugins.sort((a, b) => a.order - b.order);
+    }
+  }
+
+  registerGlobal(plugin: GlobalModulePlugin): void {
+    const exists = this.globalPlugins.some((p) => p.id === plugin.id);
+    if (!exists) {
+      this.globalPlugins.push(plugin);
+      this.globalPlugins.sort((a, b) => a.order - b.order);
     }
   }
 
@@ -35,11 +50,19 @@ class ModuleRegistry {
   getPluginById(id: string): AppModulePlugin | undefined {
     return this.plugins.find((p) => p.id === id);
   }
+
+  getGlobalPlugins(user: User): GlobalModulePlugin[] {
+    return this.globalPlugins.filter((p) => p.allowedRoles.includes(user.role));
+  }
+
+  getGlobalPluginById(id: string): GlobalModulePlugin | undefined {
+    return this.globalPlugins.find((p) => p.id === id);
+  }
 }
 
 export const moduleRegistry = new ModuleRegistry();
 
-// Register the 5 core workspace plugins in exact requested hub order
+// Register the 5 warehouse workspace plugins in exact hub order
 moduleRegistry.register({
   id: 'stock-in',
   label: 'ورود کالا',
@@ -84,4 +107,14 @@ moduleRegistry.register({
   allowedRoles: ['ADMIN'],
   warehouseScope: 'CENTRAL_ONLY',
   component: UsersPlugin,
+});
+
+// Register global Order Entry plugin (accessible to MARKETER & ADMIN)
+moduleRegistry.registerGlobal({
+  id: 'order-entry',
+  label: 'ثبت سفارش',
+  order: 1,
+  allowedRoles: ['MARKETER', 'ADMIN'],
+  warehouseScope: 'GLOBAL',
+  component: OrderEntryPlugin,
 });

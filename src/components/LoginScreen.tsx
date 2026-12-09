@@ -197,13 +197,39 @@ export const LoginScreen: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => applyDemoCredentials('tehran_user', '123456')}
+                onClick={() => applyDemoCredentials('rasht_user', '123456')}
                 className="w-full text-right p-2.5 rounded-lg border border-[#E6E4DD] hover:border-[#0F3D3E] transition-colors flex items-center justify-between"
               >
                 <div>
-                  <div className="font-medium text-[#18181B]">مسئول انبار تهران</div>
+                  <div className="font-medium text-[#18181B]">مسئول انبار رشت</div>
                   <div className="text-[#64645F] font-latin mt-0.5" dir="ltr">
-                    tehran_user / 123456
+                    rasht_user / 123456
+                  </div>
+                </div>
+                <span className="text-[#0F3D3E] font-medium">انتخاب</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => applyDemoCredentials('golestan_user', '123456')}
+                className="w-full text-right p-2.5 rounded-lg border border-[#E6E4DD] hover:border-[#0F3D3E] transition-colors flex items-center justify-between"
+              >
+                <div>
+                  <div className="font-medium text-[#18181B]">مسئول انبار گلستان</div>
+                  <div className="text-[#64645F] font-latin mt-0.5" dir="ltr">
+                    golestan_user / 123456
+                  </div>
+                </div>
+                <span className="text-[#0F3D3E] font-medium">انتخاب</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => applyDemoCredentials('marketer_user', '123456')}
+                className="w-full text-right p-2.5 rounded-lg border border-[#E6E4DD] hover:border-[#0F3D3E] transition-colors flex items-center justify-between"
+              >
+                <div>
+                  <div className="font-medium text-[#18181B]">بازاریاب فروش</div>
+                  <div className="text-[#64645F] font-latin mt-0.5" dir="ltr">
+                    marketer_user / 123456
                   </div>
                 </div>
                 <span className="text-[#0F3D3E] font-medium">انتخاب</span>

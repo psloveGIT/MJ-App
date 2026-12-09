@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowUpRight,
   Clock,
+  MessageSquareText,
   Plus,
   Search,
   Trash2,
@@ -19,6 +20,7 @@ import {
   getMatrixCellDisplay,
   getTodayIsoDate,
   LOW_STOCK_THRESHOLD,
+  type InventoryMatrixRow,
 } from '../core/domainLogic';
 import type { PluginComponentProps, ProductBatch } from '../core/types';
 
@@ -37,12 +39,15 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
 }) => {
   const { state, submitTransfer, submitSale } = useApp();
   const isAdmin = currentUser.role === 'ADMIN';
+  const isCentralActive = activeWarehouse.isCentral;
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [notesModalRow, setNotesModalRow] = useState<InventoryMatrixRow | null>(null);
 
   // Stock-Out modal state
   const [outModalOpen, setOutModalOpen] = useState(false);
   const [outMode, setOutMode] = useState<OutMode>('TRANSFER');
+  const effectiveOutMode: OutMode = isCentralActive ? 'TRANSFER' : outMode;
 
   // Refinement #1: Source Warehouse strictly guarded
   const allowedSourceWarehouses = useMemo(
@@ -188,7 +193,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
       }
     }
 
-    if (outMode === 'TRANSFER') {
+    if (effectiveOutMode === 'TRANSFER') {
       if (!destinationWarehouseId) {
         setOutError('انبار مقصد را انتخاب کنید.');
         return;
@@ -299,6 +304,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                 {isAdmin && (
                   <th className="py-3 px-4 whitespace-nowrap">قیمت خرید واحد</th>
                 )}
+                <th className="py-3 px-3 text-center whitespace-nowrap">توضیحات</th>
                 <th className="py-3 px-4 text-left whitespace-nowrap">اقدام</th>
               </tr>
             </thead>
@@ -306,7 +312,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
               {filteredRows.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={state.warehouses.length + (isAdmin ? 6 : 5)}
+                    colSpan={state.warehouses.length + (isAdmin ? 7 : 6)}
                     className="py-12 text-center text-sm text-[#64645F]"
                   >
                     هیچ کالایی با عبارت جستجو‌شده یافت نشد.
@@ -441,6 +447,23 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                         </td>
                       )}
 
+                      {/* Batch Return Notes (توضیحات) */}
+                      <td className="py-3 px-3 text-center whitespace-nowrap">
+                        {row.returnNotes.length > 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => setNotesModalRow(row)}
+                            aria-label={`مشاهده توضیحات عودت برای ${row.productName}`}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] hover:text-[#1E40AF] bg-[#EFF6FF] border border-[#BFDBFE] px-2 py-0.5 rounded-md transition-colors"
+                          >
+                            <MessageSquareText className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>یادداشت ({formatNumber(row.returnNotes.length)})</span>
+                          </button>
+                        ) : (
+                          <span className="text-xs text-[#64645F]/45 select-none">—</span>
+                        )}
+                      </td>
+
                       {/* Action button */}
                       <td className="py-3 px-4 text-left whitespace-nowrap">
                         {canExitFromActive ? (
@@ -476,7 +499,9 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
           <div className="w-full max-w-2xl bg-white border border-[#E6E4DD] rounded-xl max-h-[90vh] flex flex-col">
             <div className="px-6 py-4 border-b border-[#E6E4DD] flex items-center justify-between">
               <h2 id="stock-out-modal-title" className="text-base font-bold text-[#18181B]">
-                ثبت خروج کالا (حواله بین‌انباری / فاکتور فروش)
+                {isCentralActive
+                  ? 'ثبت خروج کالا — حواله بین‌انباری (انبار مرکزی)'
+                  : 'ثبت خروج کالا (حواله بین‌انباری / فاکتور فروش)'}
               </h2>
               <button
                 type="button"
@@ -492,42 +517,44 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
               onSubmit={handleSubmitOut}
               className="p-6 overflow-y-auto space-y-5 flex-1"
             >
-              {/* Mode selector */}
-              <div>
-                <span className="block text-xs font-medium text-[#64645F] mb-2">
-                  نوع عملیات خروج
-                </span>
-                <div className="grid grid-cols-2 gap-2 p-1 bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOutMode('TRANSFER');
-                      setOutError(null);
-                    }}
-                    className={`py-2 px-3 text-xs font-medium rounded-md transition-colors ${
-                      outMode === 'TRANSFER'
-                        ? 'bg-[#1D4ED8] text-white'
-                        : 'text-[#64645F] hover:text-[#18181B]'
-                    }`}
-                  >
-                    ارسال به سایر انبارها (حواله)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOutMode('SALE');
-                      setOutError(null);
-                    }}
-                    className={`py-2 px-3 text-xs font-medium rounded-md transition-colors ${
-                      outMode === 'SALE'
-                        ? 'bg-[#1D4ED8] text-white'
-                        : 'text-[#64645F] hover:text-[#18181B]'
-                    }`}
-                  >
-                    فروش به مشتری (فاکتور فروش)
-                  </button>
+              {/* Mode selector: completely removed in Central Warehouse (transfers only) */}
+              {!isCentralActive && (
+                <div>
+                  <span className="block text-xs font-medium text-[#64645F] mb-2">
+                    نوع عملیات خروج
+                  </span>
+                  <div className="grid grid-cols-2 gap-2 p-1 bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOutMode('TRANSFER');
+                        setOutError(null);
+                      }}
+                      className={`py-2 px-3 text-xs font-medium rounded-md transition-colors ${
+                        effectiveOutMode === 'TRANSFER'
+                          ? 'bg-[#1D4ED8] text-white'
+                          : 'text-[#64645F] hover:text-[#18181B]'
+                      }`}
+                    >
+                      ارسال به سایر انبارها (حواله)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOutMode('SALE');
+                        setOutError(null);
+                      }}
+                      className={`py-2 px-3 text-xs font-medium rounded-md transition-colors ${
+                        effectiveOutMode === 'SALE'
+                          ? 'bg-[#1D4ED8] text-white'
+                          : 'text-[#64645F] hover:text-[#18181B]'
+                      }`}
+                    >
+                      فروش به مشتری (فاکتور فروش)
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* Source Warehouse (Refinement #1: strictly restricted to assigned warehouses for BRANCH_USER) */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -552,7 +579,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                   </select>
                 </div>
 
-                {outMode === 'TRANSFER' ? (
+                {effectiveOutMode === 'TRANSFER' ? (
                   <div>
                     <label
                       htmlFor="out-dest-wh"
@@ -660,7 +687,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                         >
                           <div
                             className={
-                              outMode === 'SALE' && isAdmin
+                              effectiveOutMode === 'SALE' && isAdmin
                                 ? 'col-span-12 sm:col-span-5'
                                 : 'col-span-12 sm:col-span-8'
                             }
@@ -695,7 +722,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
 
                           <div
                             className={
-                              outMode === 'SALE' && isAdmin
+                              effectiveOutMode === 'SALE' && isAdmin
                                 ? 'col-span-5 sm:col-span-2'
                                 : 'col-span-10 sm:col-span-3'
                             }
@@ -725,7 +752,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                           </div>
 
                           {/* Sale Price input: STRICTLY ADMIN ONLY, omitted from DOM for BRANCH_USER */}
-                          {outMode === 'SALE' && isAdmin && (
+                          {effectiveOutMode === 'SALE' && isAdmin && (
                             <div className="col-span-5 sm:col-span-4">
                               <label
                                 htmlFor={`out-price-${idx}`}
@@ -794,12 +821,111 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                   disabled={sourceBatches.length === 0}
                   className="px-5 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg disabled:opacity-40"
                 >
-                  {outMode === 'TRANSFER'
+                  {effectiveOutMode === 'TRANSFER'
                     ? 'ثبت حواله و چاپ A4'
                     : 'ثبت فاکتور فروش و چاپ A4'}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Batch Return History Notes Modal */}
+      {notesModalRow && (
+        <div
+          className="fixed inset-0 z-40 bg-black/40 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="batch-notes-modal-title"
+        >
+          <div className="w-full max-w-lg bg-white border border-[#E6E4DD] rounded-xl max-h-[85vh] flex flex-col">
+            <div className="px-6 py-4 border-b border-[#E6E4DD] flex items-center justify-between">
+              <div>
+                <h2
+                  id="batch-notes-modal-title"
+                  className="text-sm font-bold text-[#18181B]"
+                >
+                  توضیحات و سوابق عودت بچ کالا
+                </h2>
+                <p className="text-xs text-[#64645F] mt-0.5">
+                  <span dir="ltr" className="font-semibold text-[#18181B] inline-block">
+                    {notesModalRow.productName}
+                  </span>{' '}
+                  · انقضا:{' '}
+                  <span dir="ltr" className="font-latin text-[#18181B]">
+                    {notesModalRow.expiryDate}
+                  </span>
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="بستن پنجره توضیحات"
+                onClick={() => setNotesModalRow(null)}
+                className="text-[#64645F] hover:text-[#18181B] p-1"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-3">
+              {notesModalRow.returnNotes.map((note) => (
+                <div
+                  key={note.id}
+                  className="bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg p-3.5 text-xs space-y-1.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-[#18181B]">
+                      دلیل عودت: <span className="text-[#B45309]">{note.reason}</span>
+                    </span>
+                    <span dir="ltr" className="font-latin text-[#64645F]">
+                      {note.date}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[#64645F]">
+                    <span>
+                      سند عودت:{' '}
+                      <strong dir="ltr" className="font-latin text-[#18181B]">
+                        {note.returnDocumentNumber}
+                      </strong>
+                    </span>
+                    <span>
+                      فاکتور مرجع:{' '}
+                      <strong dir="ltr" className="font-latin text-[#18181B]">
+                        {note.invoiceNumber}
+                      </strong>
+                    </span>
+                    <span>
+                      تعداد:{' '}
+                      <strong className="text-[#18181B] tabular-nums">
+                        {formatNumber(note.quantity)} {note.unit}
+                      </strong>
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[#64645F]">
+                    <span>
+                      خریدار: <strong className="text-[#18181B]">{note.customerName}</strong>
+                    </span>
+                    <span>
+                      انبار: <strong className="text-[#18181B]">{note.warehouseName}</strong>
+                    </span>
+                    <span>
+                      تاییدکننده: <strong className="text-[#18181B]">{note.confirmedByName}</strong>
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="px-6 py-3.5 border-t border-[#E6E4DD] flex justify-end">
+              <button
+                type="button"
+                onClick={() => setNotesModalRow(null)}
+                className="px-4 py-1.5 text-xs font-medium text-[#18181B] border border-[#E6E4DD] hover:border-[#1D4ED8] rounded-lg"
+              >
+                بستن
+              </button>
+            </div>
           </div>
         </div>
       )}

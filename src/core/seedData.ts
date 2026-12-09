@@ -1,10 +1,10 @@
 import type { AppState, ProductBatch, User, Warehouse } from './types';
 
-export const STATE_VERSION = 2;
+export const STATE_VERSION = 4;
 export const CENTRAL_WAREHOUSE_ID = 'wh-central';
+export const RASHT_WAREHOUSE_ID = 'wh-rasht';
 export const SARI_WAREHOUSE_ID = 'wh-sari';
-export const TEHRAN_WAREHOUSE_ID = 'wh-tehran';
-export const MASHHAD_WAREHOUSE_ID = 'wh-mashhad';
+export const GOLESTAN_WAREHOUSE_ID = 'wh-golestan';
 
 // Exact 37 real products in the master catalog
 export const MASTER_PRODUCT_CATALOG: string[] = [
@@ -47,6 +47,18 @@ export const MASTER_PRODUCT_CATALOG: string[] = [
   'Densift',
 ];
 
+export const DEFAULT_SUPPLIERS: string[] = [
+  'پخش دارویی و زیبایی آریاطب',
+  'شرکت بازرگانی مدیکال پارس',
+  'تامین‌کننده تجهیزات کلینیکی نوین',
+];
+
+export const DEFAULT_RETURN_REASONS: string[] = [
+  'انصراف از خرید',
+  'ایراد در محصول',
+  'اتمام تاریخ مصرف',
+];
+
 const PRODUCT_COST_MAP: Record<string, number> = {
   Profhilo: 9800000,
   Stractura: 12400000,
@@ -87,6 +99,7 @@ const PRODUCT_COST_MAP: Record<string, number> = {
   Densift: 7300000,
 };
 
+// Exact 4 warehouses
 const SEED_WAREHOUSES: Warehouse[] = [
   {
     id: CENTRAL_WAREHOUSE_ID,
@@ -96,6 +109,13 @@ const SEED_WAREHOUSES: Warehouse[] = [
     createdAt: '2026-01-01',
   },
   {
+    id: RASHT_WAREHOUSE_ID,
+    name: 'انبار رشت',
+    isCentral: false,
+    city: 'رشت',
+    createdAt: '2026-01-05',
+  },
+  {
     id: SARI_WAREHOUSE_ID,
     name: 'انبار ساری',
     isCentral: false,
@@ -103,21 +123,15 @@ const SEED_WAREHOUSES: Warehouse[] = [
     createdAt: '2026-01-05',
   },
   {
-    id: TEHRAN_WAREHOUSE_ID,
-    name: 'انبار تهران',
+    id: GOLESTAN_WAREHOUSE_ID,
+    name: 'انبار گلستان',
     isCentral: false,
-    city: 'تهران',
-    createdAt: '2026-01-05',
-  },
-  {
-    id: MASHHAD_WAREHOUSE_ID,
-    name: 'انبار مشهد',
-    isCentral: false,
-    city: 'مشهد',
+    city: 'گلستان',
     createdAt: '2026-01-10',
   },
 ];
 
+// Exact 4 demo accounts
 const SEED_USERS: User[] = [
   {
     id: 'usr-admin',
@@ -127,9 +141,9 @@ const SEED_USERS: User[] = [
     role: 'ADMIN',
     assignedWarehouseIds: [
       CENTRAL_WAREHOUSE_ID,
+      RASHT_WAREHOUSE_ID,
       SARI_WAREHOUSE_ID,
-      TEHRAN_WAREHOUSE_ID,
-      MASHHAD_WAREHOUSE_ID,
+      GOLESTAN_WAREHOUSE_ID,
     ],
     mustChangePassword: false,
     createdAt: '2026-01-01',
@@ -145,14 +159,34 @@ const SEED_USERS: User[] = [
     createdAt: '2026-01-12',
   },
   {
-    id: 'usr-tehran',
-    username: 'tehran_user',
+    id: 'usr-rasht',
+    username: 'rasht_user',
     password: '123456',
-    fullName: 'مسئول انبار تهران',
+    fullName: 'مسئول انبار رشت',
     role: 'BRANCH_USER',
-    assignedWarehouseIds: [TEHRAN_WAREHOUSE_ID],
+    assignedWarehouseIds: [RASHT_WAREHOUSE_ID],
     mustChangePassword: true,
     createdAt: '2026-01-15',
+  },
+  {
+    id: 'usr-golestan',
+    username: 'golestan_user',
+    password: '123456',
+    fullName: 'مسئول انبار گلستان',
+    role: 'BRANCH_USER',
+    assignedWarehouseIds: [GOLESTAN_WAREHOUSE_ID],
+    mustChangePassword: true,
+    createdAt: '2026-01-18',
+  },
+  {
+    id: 'usr-marketer',
+    username: 'marketer_user',
+    password: '123456',
+    fullName: 'بازاریاب فروش',
+    role: 'MARKETER',
+    assignedWarehouseIds: [],
+    mustChangePassword: true,
+    createdAt: '2026-01-20',
   },
 ];
 
@@ -203,9 +237,7 @@ const SARI_SEED_BATCHES: ProductBatch[] = SARI_RAW_BATCHES.map((item, idx) => ({
   updatedAt: '2026-12-01',
 }));
 
-// 10 sample batches in انبار مرکزی strictly from the 37 real products:
-// - 2 batches expiring within 4 months of 2026-12-08 (2027-02-15 & 2027-03-10)
-// - 2 batches with qty < 5 (qty 3 & qty 2)
+// 10 sample batches in انبار مرکزی strictly from the 37 real products
 const CENTRAL_SEED_BATCHES: ProductBatch[] = [
   { id: 'b-cen-01', warehouseId: CENTRAL_WAREHOUSE_ID, productName: 'Profhilo', quantity: 45, unit: 'عدد', expiryDate: '2028-02-01', purchasePrice: PRODUCT_COST_MAP['Profhilo'], updatedAt: '2026-12-02' },
   { id: 'b-cen-02', warehouseId: CENTRAL_WAREHOUSE_ID, productName: 'Stractura', quantity: 30, unit: 'عدد', expiryDate: '2028-02-01', purchasePrice: PRODUCT_COST_MAP['Stractura'], updatedAt: '2026-12-02' },
@@ -223,11 +255,18 @@ const CENTRAL_SEED_BATCHES: ProductBatch[] = [
   { id: 'b-cen-10', warehouseId: CENTRAL_WAREHOUSE_ID, productName: 'Inner B', quantity: 2, unit: 'عدد', expiryDate: '2027-11-01', purchasePrice: PRODUCT_COST_MAP['Inner B'], updatedAt: '2026-12-02' },
 ];
 
-// Starter batches in Tehran strictly from the 37 real products
-const TEHRAN_SEED_BATCHES: ProductBatch[] = [
-  { id: 'b-teh-01', warehouseId: TEHRAN_WAREHOUSE_ID, productName: 'Profhilo', quantity: 19, unit: 'عدد', expiryDate: '2028-02-01', purchasePrice: PRODUCT_COST_MAP['Profhilo'], updatedAt: '2026-12-02' },
-  { id: 'b-teh-02', warehouseId: TEHRAN_WAREHOUSE_ID, productName: 'P.Volume', quantity: 12, unit: 'عدد', expiryDate: '2028-02-01', purchasePrice: PRODUCT_COST_MAP['P.Volume'], updatedAt: '2026-12-02' },
-  { id: 'b-teh-03', warehouseId: TEHRAN_WAREHOUSE_ID, productName: 'Elansse', quantity: 4, unit: 'عدد', expiryDate: '2028-05-01', purchasePrice: PRODUCT_COST_MAP['Elansse'], updatedAt: '2026-12-02' },
+// Realistic batches in انبار رشت
+const RASHT_SEED_BATCHES: ProductBatch[] = [
+  { id: 'b-rsh-01', warehouseId: RASHT_WAREHOUSE_ID, productName: 'Profhilo', quantity: 19, unit: 'عدد', expiryDate: '2028-02-01', purchasePrice: PRODUCT_COST_MAP['Profhilo'], updatedAt: '2026-12-02' },
+  { id: 'b-rsh-02', warehouseId: RASHT_WAREHOUSE_ID, productName: 'P.Volume', quantity: 12, unit: 'عدد', expiryDate: '2028-02-01', purchasePrice: PRODUCT_COST_MAP['P.Volume'], updatedAt: '2026-12-02' },
+  { id: 'b-rsh-03', warehouseId: RASHT_WAREHOUSE_ID, productName: 'Elansse', quantity: 4, unit: 'عدد', expiryDate: '2028-05-01', purchasePrice: PRODUCT_COST_MAP['Elansse'], updatedAt: '2026-12-02' },
+];
+
+// Realistic batches in انبار گلستان
+const GOLESTAN_SEED_BATCHES: ProductBatch[] = [
+  { id: 'b-gol-01', warehouseId: GOLESTAN_WAREHOUSE_ID, productName: 'Profhilo', quantity: 14, unit: 'عدد', expiryDate: '2028-02-01', purchasePrice: PRODUCT_COST_MAP['Profhilo'], updatedAt: '2026-12-02' },
+  { id: 'b-gol-02', warehouseId: GOLESTAN_WAREHOUSE_ID, productName: 'Dorothy', quantity: 9, unit: 'عدد', expiryDate: '2028-08-01', purchasePrice: PRODUCT_COST_MAP['Dorothy'], updatedAt: '2026-12-02' },
+  { id: 'b-gol-03', warehouseId: GOLESTAN_WAREHOUSE_ID, productName: 'Densift', quantity: 7, unit: 'عدد', expiryDate: '2029-02-01', purchasePrice: PRODUCT_COST_MAP['Densift'], updatedAt: '2026-12-02' },
 ];
 
 export function createInitialSeedState(): AppState {
@@ -236,10 +275,13 @@ export function createInitialSeedState(): AppState {
     warehouses: SEED_WAREHOUSES,
     users: SEED_USERS,
     productCatalog: [...MASTER_PRODUCT_CATALOG],
+    suppliers: [...DEFAULT_SUPPLIERS],
+    returnReasons: [...DEFAULT_RETURN_REASONS],
     batches: [
       ...CENTRAL_SEED_BATCHES,
+      ...RASHT_SEED_BATCHES,
       ...SARI_SEED_BATCHES,
-      ...TEHRAN_SEED_BATCHES,
+      ...GOLESTAN_SEED_BATCHES,
     ],
     stockInRecords: [
       {
@@ -247,6 +289,7 @@ export function createInitialSeedState(): AppState {
         warehouseId: CENTRAL_WAREHOUSE_ID,
         entryDate: '2026-12-02',
         source: 'OTHER_SELLERS',
+        supplierName: DEFAULT_SUPPLIERS[0],
         productName: 'Profhilo',
         quantity: 45,
         unit: 'عدد',
@@ -256,22 +299,8 @@ export function createInitialSeedState(): AppState {
         createdByName: 'مدیر کل هولدینگ',
         createdAt: '2026-12-02T09:15:00Z',
       },
-      {
-        id: 'sin-002',
-        warehouseId: CENTRAL_WAREHOUSE_ID,
-        entryDate: '2026-12-03',
-        source: 'OTHER_SELLERS',
-        productName: 'Stractura',
-        quantity: 30,
-        unit: 'عدد',
-        expiryDate: '2028-02-01',
-        purchasePrice: PRODUCT_COST_MAP['Stractura'],
-        createdByUserId: 'usr-admin',
-        createdByName: 'مدیر کل هولدینگ',
-        createdAt: '2026-12-03T11:30:00Z',
-      },
     ],
-    // 1 Pending Transfer Voucher from انبار مرکزی to انبار ساری (real catalog products)
+    // 1 Pending Transfer Voucher from انبار مرکزی to انبار ساری
     transferVouchers: [
       {
         id: 'trf-seed-001',
@@ -308,7 +337,7 @@ export function createInitialSeedState(): AppState {
         ],
       },
     ],
-    // 2 Delivered Sales Invoices (1 Admin-priced + 1 Branch-initiated with salePrice: null)
+    // 2 Already-Delivered Sales Invoices (ready for Customer Return lookup & P&L)
     salesInvoices: [
       {
         id: 'inv-seed-001',
@@ -329,6 +358,7 @@ export function createInitialSeedState(): AppState {
             unit: 'عدد',
             expiryDate: '2028-02-01',
             quantity: 6,
+            returnedQty: 0,
             unitPurchasePrice: PRODUCT_COST_MAP['Profhilo'],
             salePrice: 12100000,
             delivered: true,
@@ -342,6 +372,7 @@ export function createInitialSeedState(): AppState {
             unit: 'عدد',
             expiryDate: '2028-02-01',
             quantity: 8,
+            returnedQty: 0,
             unitPurchasePrice: PRODUCT_COST_MAP['P.Volume'],
             salePrice: 9650000,
             delivered: true,
@@ -369,6 +400,7 @@ export function createInitialSeedState(): AppState {
             unit: 'عدد',
             expiryDate: '2028-02-01',
             quantity: 3,
+            returnedQty: 0,
             unitPurchasePrice: PRODUCT_COST_MAP['Stractura'],
             salePrice: null, // Pending admin inline sale price entry
             delivered: true,
@@ -378,8 +410,39 @@ export function createInitialSeedState(): AppState {
         ],
       },
     ],
+    customerReturns: [],
+    // 1 Sample Pending Marketer Order routed to Admin Central Cartable
+    customerOrders: [
+      {
+        id: 'ord-seed-001',
+        orderNumber: 'ORD-1405-1001',
+        date: '2026-12-08',
+        customerName: 'کلینیک تخصصی زیبایی نیلوفر',
+        status: 'PENDING_REVIEW',
+        createdByUserId: 'usr-marketer',
+        createdByName: 'بازاریاب فروش',
+        createdByRole: 'MARKETER',
+        createdAt: '2026-12-08T11:30:00Z',
+        items: [
+          {
+            id: 'ord-item-001',
+            productName: 'Profhilo',
+            requestedQty: 4,
+            status: 'PENDING',
+          },
+          {
+            id: 'ord-item-002',
+            productName: 'Stractura',
+            requestedQty: 3,
+            status: 'PENDING',
+          },
+        ],
+      },
+    ],
     passwordResetRequests: [],
     voucherSeq: 1002,
     invoiceSeq: 2003,
+    returnSeq: 3001,
+    orderSeq: 1002,
   };
 }

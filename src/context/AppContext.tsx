@@ -1,12 +1,21 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
+  addReturnReasonToState,
+  addSupplierToState,
   applyStockIn,
+  confirmReturnItem,
   confirmSaleItemDelivery,
   confirmTransferItem,
+  createCustomerOrder,
+  createCustomerReturn,
   createSalesInvoice,
   createTransferVoucher,
   getTodayIsoDate,
+  reviewCustomerOrder,
   updateSaleItemPrice,
+  type CustomerOrderCreateItemInput,
+  type CustomerReturnCreateItemInput,
+  type OrderItemReviewDecision,
   type SaleCreateItemInput,
   type StockInInput,
   type TransferCreateItemInput,
@@ -15,6 +24,8 @@ import { eventBus } from '../core/eventBus';
 import { dataAdapter } from '../core/storageAdapter';
 import type {
   AppState,
+  CustomerOrder,
+  CustomerReturnDocument,
   Role,
   SalesInvoice,
   TransferVoucher,
@@ -32,6 +43,8 @@ interface AppContextValue {
   changeOwnPassword: (newPassword: string) => { ok: boolean; error?: string };
   submitForgotPasswordRequest: (username: string, note?: string) => { ok: boolean; error?: string };
   addWarehouse: (name: string, city?: string) => { ok: boolean; error?: string; warehouse?: Warehouse };
+  addSupplier: (name: string) => { ok: boolean; error?: string; supplier?: string };
+  addReturnReason: (reason: string) => { ok: boolean; error?: string; reason?: string };
   createUser: (params: {
     username: string;
     fullName: string;
@@ -53,6 +66,7 @@ interface AppContextValue {
     date: string;
     note?: string;
     items: TransferCreateItemInput[];
+    initiatedFromStockIn?: boolean;
   }) => { ok: boolean; error?: string; voucher?: TransferVoucher };
   confirmTransferItemAction: (voucherId: string, itemId: string) => { ok: boolean; error?: string };
   submitSale: (params: {
@@ -68,6 +82,28 @@ interface AppContextValue {
     itemId: string,
     salePrice: number,
   ) => { ok: boolean; error?: string };
+  submitCustomerReturn: (params: {
+    receivingWarehouseId: string;
+    originalInvoiceId: string;
+    date: string;
+    reason: string;
+    items: CustomerReturnCreateItemInput[];
+  }) => { ok: boolean; error?: string; returnDoc?: CustomerReturnDocument };
+  confirmReturnItemAction: (returnDocId: string, itemId: string) => { ok: boolean; error?: string };
+  submitCustomerOrder: (params: {
+    customerName: string;
+    date?: string;
+    items: CustomerOrderCreateItemInput[];
+  }) => { ok: boolean; error?: string; order?: CustomerOrder };
+  reviewCustomerOrderAction: (params: {
+    orderId: string;
+    decisions: OrderItemReviewDecision[];
+  }) => {
+    ok: boolean;
+    error?: string;
+    order?: CustomerOrder;
+    generatedInvoices?: SalesInvoice[];
+  };
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -82,7 +118,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   });
 
-  // Persist every state change cleanly through StorageAdapter
   useEffect(() => {
     dataAdapter.saveState(state);
   }, [state]);
@@ -201,6 +236,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [currentUser, state.warehouses],
   );
 
+  const addSupplier = useCallback(
+    (name: string) => {
+      try {
+        const res = addSupplierToState(state, name);
+        setState(res.nextState);
+        return { ok: true, supplier: res.supplier };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'خطا در افزودن فروشنده.',
+        };
+      }
+    },
+    [state],
+  );
+
+  const addReturnReason = useCallback(
+    (reason: string) => {
+      try {
+        const res = addReturnReasonToState(state, reason);
+        setState(res.nextState);
+        return { ok: true, reason: res.reason };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'خطا در ثبت دلیل عودت.',
+        };
+      }
+    },
+    [state],
+  );
+
   const createUser = useCallback(
     (params: {
       username: string;
@@ -227,10 +294,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const branchIds =
         params.role === 'ADMIN'
           ? state.warehouses.map((w) => w.id)
-          : params.assignedWarehouseIds.filter((id) => {
-              const w = state.warehouses.find((x) => x.id === id);
-              return Boolean(w && !w.isCentral);
-            });
+          : params.role === 'MARKETER'
+            ? []
+            : params.assignedWarehouseIds.filter((id) => {
+                const w = state.warehouses.find((x) => x.id === id);
+                return Boolean(w && !w.isCentral);
+              });
       if (params.role === 'BRANCH_USER' && branchIds.length === 0) {
         return { ok: false, error: 'حداقل یک انبار شعبه برای کاربر انتخاب کنید.' };
       }
@@ -324,6 +393,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       date: string;
       note?: string;
       items: TransferCreateItemInput[];
+      initiatedFromStockIn?: boolean;
     }) => {
       if (!currentUser) return { ok: false, error: 'کاربر وارد نشده است.' };
       try {
@@ -444,6 +514,105 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [currentUser, state],
   );
 
+  const submitCustomerReturn = useCallback(
+    (params: {
+      receivingWarehouseId: string;
+      originalInvoiceId: string;
+      date: string;
+      reason: string;
+      items: CustomerReturnCreateItemInput[];
+    }) => {
+      if (!currentUser) return { ok: false, error: 'کاربر وارد نشده است.' };
+      try {
+        const result = createCustomerReturn(state, { ...params, user: currentUser });
+        setState(result.nextState);
+        eventBus.publish('RETURN_CREATED', { returnDoc: result.returnDoc });
+        return { ok: true, returnDoc: result.returnDoc };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'خطا در ثبت سند عودت از خریدار.',
+        };
+      }
+    },
+    [currentUser, state],
+  );
+
+  const confirmReturnItemAction = useCallback(
+    (returnDocId: string, itemId: string) => {
+      if (!currentUser) return { ok: false, error: 'کاربر وارد نشده است.' };
+      try {
+        const result = confirmReturnItem(state, {
+          returnDocId,
+          itemId,
+          user: currentUser,
+        });
+        setState(result.nextState);
+        eventBus.publish('RETURN_ITEM_CONFIRMED', {
+          returnDoc: result.returnDoc,
+          item: result.item,
+        });
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'خطا در تایید وصول عودتی.',
+        };
+      }
+    },
+    [currentUser, state],
+  );
+
+  const submitCustomerOrder = useCallback(
+    (params: {
+      customerName: string;
+      date?: string;
+      items: CustomerOrderCreateItemInput[];
+    }) => {
+      if (!currentUser) return { ok: false, error: 'کاربر وارد نشده است.' };
+      try {
+        const result = createCustomerOrder(state, { ...params, user: currentUser });
+        setState(result.nextState);
+        eventBus.publish('ORDER_SUBMITTED', { order: result.order });
+        return { ok: true, order: result.order };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'خطا در ثبت سفارش.',
+        };
+      }
+    },
+    [currentUser, state],
+  );
+
+  const reviewCustomerOrderAction = useCallback(
+    (params: { orderId: string; decisions: OrderItemReviewDecision[] }) => {
+      if (!currentUser) return { ok: false, error: 'کاربر وارد نشده است.' };
+      try {
+        const result = reviewCustomerOrder(state, { ...params, user: currentUser });
+        setState(result.nextState);
+        eventBus.publish('ORDER_REVIEWED', {
+          order: result.order,
+          generatedInvoices: result.generatedInvoices,
+        });
+        for (const inv of result.generatedInvoices) {
+          eventBus.publish('SALE_CREATED', { invoice: inv });
+        }
+        return {
+          ok: true,
+          order: result.order,
+          generatedInvoices: result.generatedInvoices,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'خطا در بررسی و صدور فاکتور فروش.',
+        };
+      }
+    },
+    [currentUser, state],
+  );
+
   const value = useMemo<AppContextValue>(
     () => ({
       state,
@@ -453,6 +622,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       changeOwnPassword,
       submitForgotPasswordRequest,
       addWarehouse,
+      addSupplier,
+      addReturnReason,
       createUser,
       adminResetUserPassword,
       updateUserWarehouses,
@@ -462,6 +633,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       submitSale,
       confirmSaleDeliveryAction,
       saveSaleItemPriceAction,
+      submitCustomerReturn,
+      confirmReturnItemAction,
+      submitCustomerOrder,
+      reviewCustomerOrderAction,
     }),
     [
       state,
@@ -471,6 +646,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       changeOwnPassword,
       submitForgotPasswordRequest,
       addWarehouse,
+      addSupplier,
+      addReturnReason,
       createUser,
       adminResetUserPassword,
       updateUserWarehouses,
@@ -480,6 +657,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       submitSale,
       confirmSaleDeliveryAction,
       saveSaleItemPriceAction,
+      submitCustomerReturn,
+      confirmReturnItemAction,
+      submitCustomerOrder,
+      reviewCustomerOrderAction,
     ],
   );
 
