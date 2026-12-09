@@ -1,0 +1,93 @@
+@import "tailwindcss";
+
+:root {
+  --bg-canvas: #F8F7F4;
+  --bg-surface: #FFFFFF;
+  --border-hairline: #E6E4DD;
+  --primary: #0F3D3E;
+  --primary-hover: #0A2B2C;
+  --accent: #B68D40;
+  --text-primary: #18181B;
+  --text-muted: #64645F;
+  --alert-bg: #FEF2F2;
+  --alert-text: #DC2626;
+  --alert-border: #FECACA;
+  --pending-bg: #FFFBEB;
+  --pending-text: #B45309;
+  --pending-border: #FDE68A;
+  --confirmed-bg: #ECFDF5;
+  --confirmed-text: #047857;
+  --confirmed-border: #A7F3D0;
+}
+
+@layer base {
+  html {
+    font-family: "Vazirmatn", system-ui, -apple-system, sans-serif;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+  }
+
+  button:not(:disabled),
+  a[href],
+  select:not(:disabled),
+  input[type="checkbox"]:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-latin {
+  font-family: "IBM Plex Mono", "Vazirmatn", monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Dedicated A4 RTL Print System */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 14mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-portal {
+    display: block !important;
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+    width: 100% !important;
+    max-width: none !important;
+  }
+
+  .print-sheet {
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+
+  table {
+    page-break-inside: auto;
+  }
+
+  tr {
+    page-break-inside: avoid;
+    page-break-after: auto;
+  }
+}

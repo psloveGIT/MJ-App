@@ -1,0 +1,8 @@
+{
+  "name": "هولدینگ بازرگانی MJ",
+  "description": "سامانه مدیریت موجودی انبارها، حواله‌های بین‌انباری، فروش و گزارش سود و زیان هولدینگ بازرگانی MJ",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
