@@ -17,36 +17,45 @@ class ModuleRegistry {
     }
   }
 
-  getActivePlugins(user: User, warehouse: Warehouse): AppModulePlugin[] {
+  getAllPluginsForWarehouse(warehouse: Warehouse): AppModulePlugin[] {
     return this.plugins.filter((plugin) => {
-      if (!plugin.allowedRoles.includes(user.role)) return false;
       if (plugin.warehouseScope === 'CENTRAL_ONLY' && !warehouse.isCentral) {
         return false;
       }
       return true;
     });
   }
+
+  getActivePlugins(user: User, warehouse: Warehouse): AppModulePlugin[] {
+    return this.getAllPluginsForWarehouse(warehouse).filter((plugin) =>
+      plugin.allowedRoles.includes(user.role),
+    );
+  }
+
+  getPluginById(id: string): AppModulePlugin | undefined {
+    return this.plugins.find((p) => p.id === id);
+  }
 }
 
 export const moduleRegistry = new ModuleRegistry();
 
-// Register the 5 core workspace plugins
-moduleRegistry.register({
-  id: 'inventory-out',
-  label: 'موجودی و خروج کالا',
-  order: 1,
-  allowedRoles: ['ADMIN', 'BRANCH_USER'],
-  warehouseScope: 'ALL',
-  component: InventoryOutPlugin,
-});
-
+// Register the 5 core workspace plugins in exact requested hub order
 moduleRegistry.register({
   id: 'stock-in',
   label: 'ورود کالا',
-  order: 2,
+  order: 1,
   allowedRoles: ['ADMIN', 'BRANCH_USER'],
   warehouseScope: 'ALL',
   component: StockInPlugin,
+});
+
+moduleRegistry.register({
+  id: 'inventory-out',
+  label: 'موجودی و خروج کالا',
+  order: 2,
+  allowedRoles: ['ADMIN', 'BRANCH_USER'],
+  warehouseScope: 'ALL',
+  component: InventoryOutPlugin,
 });
 
 moduleRegistry.register({

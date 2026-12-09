@@ -22,7 +22,6 @@ import {
 } from '../core/domainLogic';
 import type { PluginComponentProps, ProductBatch } from '../core/types';
 
-type MatrixFilter = 'ALL' | 'ACTIVE_ONLY' | 'LOW_STOCK' | 'NEAR_EXPIRY' | 'PENDING';
 type OutMode = 'TRANSFER' | 'SALE';
 
 interface OutDraftItem {
@@ -40,7 +39,6 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
   const isAdmin = currentUser.role === 'ADMIN';
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [matrixFilter, setMatrixFilter] = useState<MatrixFilter>('ALL');
 
   // Stock-Out modal state
   const [outModalOpen, setOutModalOpen] = useState(false);
@@ -74,28 +72,12 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return allMatrixRows.filter((row) => {
-      if (q && !row.productName.toLowerCase().includes(q) && !row.expiryDate.includes(q)) {
-        return false;
-      }
-      if (matrixFilter === 'ACTIVE_ONLY') {
-        const activeBatch = row.batchesByWarehouse[activeWarehouse.id];
-        return Boolean(activeBatch && activeBatch.quantity > 0);
-      }
-      if (matrixFilter === 'LOW_STOCK') {
-        const activeBatch = row.batchesByWarehouse[activeWarehouse.id];
-        const activeQty = activeBatch?.quantity ?? 0;
-        return activeQty < LOW_STOCK_THRESHOLD || row.totalStock < LOW_STOCK_THRESHOLD;
-      }
-      if (matrixFilter === 'NEAR_EXPIRY') {
-        return evaluateExpiryStatus(row.expiryDate).isAlert;
-      }
-      if (matrixFilter === 'PENDING') {
-        return row.pendingInTransitAll > 0 || row.pendingOutgoingFromActive > 0;
-      }
-      return true;
-    });
-  }, [allMatrixRows, searchQuery, matrixFilter, activeWarehouse.id]);
+    if (!q) return allMatrixRows;
+    return allMatrixRows.filter(
+      (row) =>
+        row.productName.toLowerCase().includes(q) || row.expiryDate.includes(q),
+    );
+  }, [allMatrixRows, searchQuery]);
 
   // Available batches in the currently selected source warehouse for the Stock-Out form
   const sourceBatches = useMemo(() => {
@@ -192,7 +174,6 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
       return;
     }
 
-    // Check duplicate batch selections and validate quantities cleanly
     const seenBatches = new Set<string>();
     for (const row of draftItems) {
       if (seenBatches.has(row.batchId)) {
@@ -263,124 +244,32 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
     }
   };
 
-  // Summary metrics for active warehouse
-  const summaryStats = useMemo(() => {
-    let activeBatchesCount = 0;
-    let lowStockCount = 0;
-    let nearExpiryCount = 0;
-    let inTransitCount = 0;
-
-    for (const row of allMatrixRows) {
-      const b = row.batchesByWarehouse[activeWarehouse.id];
-      if (b && b.quantity > 0) {
-        activeBatchesCount += 1;
-        if (b.quantity < LOW_STOCK_THRESHOLD) lowStockCount += 1;
-        if (evaluateExpiryStatus(b.expiryDate).isAlert) nearExpiryCount += 1;
-      }
-      if (row.pendingIncomingForActive > 0) {
-        inTransitCount += row.pendingIncomingForActive;
-      }
-    }
-    return { activeBatchesCount, lowStockCount, nearExpiryCount, inTransitCount };
-  }, [allMatrixRows, activeWarehouse.id]);
-
   return (
-    <div className="space-y-6">
-      {/* Compact single-elevation KPI strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-[#E6E4DD] rounded-xl p-4">
-          <div className="text-xs text-[#64645F]">بچ‌های فعال در {activeWarehouse.name}</div>
-          <div className="text-2xl font-bold text-[#18181B] tabular-nums mt-1.5">
-            {formatNumber(summaryStats.activeBatchesCount)}
-          </div>
-        </div>
-        <div className="bg-white border border-[#E6E4DD] rounded-xl p-4">
-          <div className="text-xs text-[#64645F]">هشدار موجودی کم (زیر ۵)</div>
-          <div
-            className={`text-2xl font-bold tabular-nums mt-1.5 ${
-              summaryStats.lowStockCount > 0 ? 'text-[#DC2626]' : 'text-[#18181B]'
-            }`}
-          >
-            {formatNumber(summaryStats.lowStockCount)}
-          </div>
-        </div>
-        <div className="bg-white border border-[#E6E4DD] rounded-xl p-4">
-          <div className="text-xs text-[#64645F]">نزدیک انقضا / منقضی (زیر ۶ ماه)</div>
-          <div
-            className={`text-2xl font-bold tabular-nums mt-1.5 ${
-              summaryStats.nearExpiryCount > 0 ? 'text-[#DC2626]' : 'text-[#18181B]'
-            }`}
-          >
-            {formatNumber(summaryStats.nearExpiryCount)}
-          </div>
-        </div>
-        <div className="bg-white border border-[#E6E4DD] rounded-xl p-4">
-          <div className="text-xs text-[#64645F]">در انتظار وصول به این انبار</div>
-          <div
-            className={`text-2xl font-bold tabular-nums mt-1.5 ${
-              summaryStats.inTransitCount > 0 ? 'text-[#B45309]' : 'text-[#18181B]'
-            }`}
-          >
-            {formatNumber(summaryStats.inTransitCount)}
-          </div>
-        </div>
-      </div>
-
-      {/* Toolbar: Search, Filters, Primary Action */}
-      <div className="bg-white border border-[#E6E4DD] rounded-xl p-4 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4">
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 flex-1 min-w-0">
-          <div className="relative flex-1 max-w-md min-w-0">
-            <Search
-              className="w-4 h-4 text-[#64645F] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              aria-label="جستجوی نام کالا یا تاریخ انقضا"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="جستجوی نام کالا یا تاریخ انقضا..."
-              className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg pr-9 pl-3 py-2 text-sm focus:outline-none focus:border-[#0F3D3E] focus:bg-white"
-            />
-          </div>
-
-          <div
-            role="group"
-            aria-label="فیلتر ماتریس موجودی"
-            className="flex items-center gap-1 p-1 bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg overflow-x-auto"
-          >
-            {(
-              [
-                { id: 'ALL', label: 'همه' },
-                { id: 'ACTIVE_ONLY', label: `موجود در ${activeWarehouse.name}` },
-                { id: 'LOW_STOCK', label: 'موجودی کم' },
-                { id: 'NEAR_EXPIRY', label: 'نزدیک انقضا' },
-                { id: 'PENDING', label: 'در انتظار وصول' },
-              ] as { id: MatrixFilter; label: string }[]
-            ).map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => setMatrixFilter(f.id)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 transition-colors ${
-                  matrixFilter === f.id
-                    ? 'bg-white text-[#0F3D3E] border border-[#E6E4DD]'
-                    : 'text-[#64645F] hover:text-[#18181B]'
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
+    <div className="space-y-5">
+      {/* Ultra-clean Toolbar: Search Input + Stock-Out CTA only */}
+      <div className="bg-white border border-[#E6E4DD] rounded-xl p-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+        <div className="relative flex-1 max-w-md min-w-0">
+          <Search
+            className="w-4 h-4 text-[#64645F] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            aria-label="جستجوی نام کالا یا تاریخ انقضا"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="جستجوی نام کالا یا تاریخ انقضا..."
+            className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg pr-9 pl-3 py-2 text-sm focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
+          />
         </div>
 
         <button
           type="button"
           onClick={() => openStockOutModal()}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-medium text-white bg-[#0F3D3E] hover:bg-[#0A2B2C] rounded-lg transition-colors whitespace-nowrap shrink-0"
+          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap shrink-0"
         >
           <ArrowUpRight className="w-4 h-4" aria-hidden="true" />
-          <span>ثبت خروج / حواله / فروش</span>
+          <span>ثبت خروج کالا</span>
         </button>
       </div>
 
@@ -398,7 +287,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                     <th
                       key={wh.id}
                       className={`py-3 px-3 text-center whitespace-nowrap ${
-                        isCurrent ? 'text-[#0F3D3E] bg-[#0F3D3E]/5' : ''
+                        isCurrent ? 'text-[#1D4ED8] bg-[#1D4ED8]/5' : ''
                       }`}
                     >
                       {wh.name}
@@ -420,7 +309,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                     colSpan={state.warehouses.length + (isAdmin ? 6 : 5)}
                     className="py-12 text-center text-sm text-[#64645F]"
                   >
-                    هیچ رکوردی با فیلترهای انتخابی یافت نشد.
+                    هیچ کالایی با عبارت جستجو‌شده یافت نشد.
                   </td>
                 </tr>
               ) : (
@@ -440,7 +329,6 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                       key={row.key}
                       className="hover:bg-[#F8F7F4]/70 transition-colors"
                     >
-                      {/* Product name with dir="ltr" span for crisp alignment */}
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-2">
                           <span
@@ -453,7 +341,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                         </div>
                       </td>
 
-                      {/* Expiry Date with crimson near-expiry alert + explicit Persian label */}
+                      {/* Expiry Date with crimson near-expiry alert */}
                       <td className="py-3 px-4 whitespace-nowrap">
                         {expiryEval.isAlert ? (
                           <div className="inline-flex items-center gap-1.5 bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] px-2 py-0.5 rounded-md text-xs">
@@ -487,7 +375,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                           <td
                             key={wh.id}
                             className={`py-3 px-3 text-center tabular-nums whitespace-nowrap ${
-                              isCurrent ? 'bg-[#0F3D3E]/[0.03]' : ''
+                              isCurrent ? 'bg-[#1D4ED8]/[0.03]' : ''
                             }`}
                           >
                             {cell.tone === 'NEVER_HELD' ? (
@@ -560,7 +448,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                             type="button"
                             onClick={() => openStockOutModal(activeBatch)}
                             aria-label={`ثبت خروج برای ${row.productName}`}
-                            className="text-xs font-medium text-[#0F3D3E] hover:text-[#0A2B2C] underline underline-offset-4"
+                            className="text-xs font-medium text-[#1D4ED8] hover:text-[#1E40AF] underline underline-offset-4"
                           >
                             خروج کالا
                           </button>
@@ -618,7 +506,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                     }}
                     className={`py-2 px-3 text-xs font-medium rounded-md transition-colors ${
                       outMode === 'TRANSFER'
-                        ? 'bg-[#0F3D3E] text-white'
+                        ? 'bg-[#1D4ED8] text-white'
                         : 'text-[#64645F] hover:text-[#18181B]'
                     }`}
                   >
@@ -632,7 +520,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                     }}
                     className={`py-2 px-3 text-xs font-medium rounded-md transition-colors ${
                       outMode === 'SALE'
-                        ? 'bg-[#0F3D3E] text-white'
+                        ? 'bg-[#1D4ED8] text-white'
                         : 'text-[#64645F] hover:text-[#18181B]'
                     }`}
                   >
@@ -654,7 +542,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                     id="out-source-wh"
                     value={sourceWarehouseId}
                     onChange={(e) => handleSourceWarehouseChange(e.target.value)}
-                    className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#0F3D3E] focus:bg-white"
+                    className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
                   >
                     {allowedSourceWarehouses.map((wh) => (
                       <option key={wh.id} value={wh.id}>
@@ -676,7 +564,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                       id="out-dest-wh"
                       value={destinationWarehouseId}
                       onChange={(e) => setDestinationWarehouseId(e.target.value)}
-                      className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#0F3D3E] focus:bg-white"
+                      className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
                     >
                       {destinationOptions.map((wh) => (
                         <option key={wh.id} value={wh.id}>
@@ -699,7 +587,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                       value={customerName}
                       onChange={(e) => setCustomerName(e.target.value)}
                       placeholder="نام پزشک یا کلینیک خریدار"
-                      className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#0F3D3E] focus:bg-white"
+                      className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
                     />
                   </div>
                 )}
@@ -719,7 +607,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                     dir="ltr"
                     value={outDate}
                     onChange={(e) => setOutDate(e.target.value)}
-                    className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-sm font-latin text-left focus:outline-none focus:border-[#0F3D3E] focus:bg-white"
+                    className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-sm font-latin text-left focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
                   />
                 </div>
                 <div>
@@ -735,7 +623,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                     value={outNote}
                     onChange={(e) => setOutNote(e.target.value)}
                     placeholder="شماره پیک یا توضیح ارسال"
-                    className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#0F3D3E] focus:bg-white"
+                    className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
                   />
                 </div>
               </div>
@@ -748,7 +636,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                     type="button"
                     onClick={handleAddDraftRow}
                     disabled={sourceBatches.length === 0}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-[#0F3D3E] hover:text-[#0A2B2C] disabled:opacity-40"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] hover:text-[#1E40AF] disabled:opacity-40"
                   >
                     <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>افزودن ردیف کالا</span>
@@ -794,7 +682,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                                   ),
                                 );
                               }}
-                              className="w-full bg-white border border-[#E6E4DD] rounded-md px-2.5 py-2 text-xs focus:outline-none focus:border-[#0F3D3E]"
+                              className="w-full bg-white border border-[#E6E4DD] rounded-md px-2.5 py-2 text-xs focus:outline-none focus:border-[#1D4ED8]"
                             >
                               {sourceBatches.map(({ batch, available }) => (
                                 <option key={batch.id} value={batch.id}>
@@ -832,7 +720,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                                   ),
                                 );
                               }}
-                              className="w-full bg-white border border-[#E6E4DD] rounded-md px-2.5 py-2 text-xs tabular-nums focus:outline-none focus:border-[#0F3D3E]"
+                              className="w-full bg-white border border-[#E6E4DD] rounded-md px-2.5 py-2 text-xs tabular-nums focus:outline-none focus:border-[#1D4ED8]"
                             />
                           </div>
 
@@ -859,7 +747,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                                   );
                                 }}
                                 placeholder="مثلاً 12000000"
-                                className="w-full bg-white border border-[#E6E4DD] rounded-md px-2.5 py-2 text-xs tabular-nums focus:outline-none focus:border-[#0F3D3E]"
+                                className="w-full bg-white border border-[#E6E4DD] rounded-md px-2.5 py-2 text-xs tabular-nums focus:outline-none focus:border-[#1D4ED8]"
                               />
                             </div>
                           )}
@@ -884,18 +772,6 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                 )}
               </div>
 
-              {outMode === 'TRANSFER' && (
-                <p className="text-xs text-[#64645F] leading-relaxed">
-                  پس از ثبت حواله، موجودی فیزیکی تا زمان تایید وصول ردیف به ردیف در کارتابل انبار مقصد تغییر نمی‌کند و تعداد کالا در ستون «در انتظار وصول» نمایش داده می‌شود.
-                </p>
-              )}
-
-              {outMode === 'SALE' && (
-                <p className="text-xs text-[#64645F] leading-relaxed">
-                  فاکتور فروش ابتدا به کارتابل انبار مبدا ارسال می‌شود و پس از تایید تحویل به مشتری از موجودی فیزیکی کسر خواهد شد.
-                </p>
-              )}
-
               {outError && (
                 <div
                   role="alert"
@@ -916,7 +792,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                 <button
                   type="submit"
                   disabled={sourceBatches.length === 0}
-                  className="px-5 py-2 text-xs font-medium text-white bg-[#0F3D3E] hover:bg-[#0A2B2C] rounded-lg disabled:opacity-40"
+                  className="px-5 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg disabled:opacity-40"
                 >
                   {outMode === 'TRANSFER'
                     ? 'ثبت حواله و چاپ A4'

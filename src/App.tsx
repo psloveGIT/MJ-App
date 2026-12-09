@@ -1,18 +1,28 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { GlobalHeader } from './components/GlobalHeader';
+import { HomeHubScreen } from './components/HomeHubScreen';
 import { LoginScreen } from './components/LoginScreen';
+import { ModuleScreenShell } from './components/ModuleScreenShell';
 import { PasswordChangeGate } from './components/PasswordChangeGate';
 import { PrintDocumentModal } from './components/PrintDocumentModal';
-import { TopNav, type TopSection } from './components/TopNav';
+import { WarehouseActionHub } from './components/WarehouseActionHub';
 import { WarehouseSelectorGrid } from './components/WarehouseSelectorGrid';
-import { WarehouseWorkspace } from './components/WarehouseWorkspace';
 import { AppProvider, useApp } from './context/AppContext';
 import { canUserAccessWarehouse, getCartableBadgeCount } from './core/domainLogic';
+import {
+  canGoBack,
+  createInitialNavStack,
+  getCurrentRoute,
+  goBackRoute,
+  goHomeRoute,
+  pushRoute,
+  type AppRoute,
+} from './core/navigation';
 import type { PrintDocument } from './core/types';
 
 const AuthenticatedShell: React.FC = () => {
   const { state, currentUser, logout } = useApp();
-  const [activeSection, setActiveSection] = useState<TopSection>('CENTRAL');
-  const [selectedBranchId, setSelectedBranchId] = useState<string | null>(null);
+  const [navStack, setNavStack] = useState<AppRoute[]>(createInitialNavStack);
   const [printDocument, setPrintDocument] = useState<PrintDocument | null>(null);
 
   const centralWarehouse = useMemo(
@@ -20,22 +30,10 @@ const AuthenticatedShell: React.FC = () => {
     [state.warehouses],
   );
 
-  // Sync default navigation scope when user logs in or switches role
+  // Reset navigation stack to Home screen whenever the authenticated user changes
   useEffect(() => {
-    if (!currentUser) return;
-    if (currentUser.role === 'ADMIN') {
-      setActiveSection('CENTRAL');
-      setSelectedBranchId(null);
-    } else {
-      setActiveSection('BRANCHES');
-      const accessibleBranches = state.warehouses.filter(
-        (w) => !w.isCentral && canUserAccessWarehouse(currentUser, w),
-      );
-      setSelectedBranchId(
-        accessibleBranches.length === 1 ? accessibleBranches[0].id : null,
-      );
-    }
-  }, [currentUser?.id, currentUser?.role]);
+    setNavStack(createInitialNavStack());
+  }, [currentUser?.id]);
 
   if (!currentUser) {
     return <LoginScreen />;
@@ -46,64 +44,96 @@ const AuthenticatedShell: React.FC = () => {
     return <PasswordChangeGate />;
   }
 
-  const isAdmin = currentUser.role === 'ADMIN';
-  const effectiveSection: TopSection = isAdmin ? activeSection : 'BRANCHES';
+  const currentRoute = getCurrentRoute(navStack);
+
+  const navigateTo = (next: AppRoute) => {
+    // Enforce RBAC guard before pushing any route
+    if (next.view === 'WAREHOUSE_HUB' || next.view === 'MODULE') {
+      const targetWh = state.warehouses.find((w) => w.id === next.warehouseId);
+      if (!targetWh || !canUserAccessWarehouse(currentUser, targetWh)) {
+        return;
+      }
+    }
+    setNavStack((prev) => pushRoute(prev, next));
+  };
+
+  const handleBack = () => {
+    setNavStack((prev) => goBackRoute(prev));
+  };
+
+  const handleHome = () => {
+    setNavStack(goHomeRoute());
+  };
+
+  const centralPendingCount = centralWarehouse
+    ? getCartableBadgeCount(state, centralWarehouse.id)
+    : 0;
 
   const branchPendingTotal = state.warehouses
     .filter((w) => !w.isCentral && canUserAccessWarehouse(currentUser, w))
     .reduce((sum, w) => sum + getCartableBadgeCount(state, w.id), 0);
 
-  const selectedBranchWarehouse = selectedBranchId
-    ? state.warehouses.find(
-        (w) =>
-          w.id === selectedBranchId &&
-          !w.isCentral &&
-          canUserAccessWarehouse(currentUser, w),
-      ) ?? null
-    : null;
-
-  const accessibleBranchCount = state.warehouses.filter(
-    (w) => !w.isCentral && canUserAccessWarehouse(currentUser, w),
-  ).length;
+  const activeWarehouse =
+    currentRoute.view === 'WAREHOUSE_HUB' || currentRoute.view === 'MODULE'
+      ? state.warehouses.find((w) => w.id === currentRoute.warehouseId) ?? null
+      : null;
 
   return (
     <div className="min-h-screen bg-[#F8F7F4] text-[#18181B]">
-      <TopNav
+      <GlobalHeader
         currentUser={currentUser}
-        activeSection={effectiveSection}
-        onSelectSection={(sec) => {
-          if (sec === 'CENTRAL' && !isAdmin) return;
-          setActiveSection(sec);
-          if (sec === 'BRANCHES') {
-            setSelectedBranchId(null);
-          }
-        }}
+        currentRoute={currentRoute}
+        canBack={canGoBack(navStack)}
+        onNavigate={navigateTo}
+        onBack={handleBack}
+        onHome={handleHome}
         onLogout={() => {
           setPrintDocument(null);
           logout();
         }}
-        branchPendingTotal={branchPendingTotal}
       />
 
-      {effectiveSection === 'CENTRAL' && isAdmin && centralWarehouse ? (
-        <WarehouseWorkspace
-          warehouse={centralWarehouse}
+      {currentRoute.view === 'HOME' && centralWarehouse && (
+        <HomeHubScreen
           currentUser={currentUser}
-          showBackToBranches={false}
-          onBackToBranches={() => setActiveSection('BRANCHES')}
-          onOpenPrint={setPrintDocument}
+          centralWarehouseId={centralWarehouse.id}
+          centralPendingCount={centralPendingCount}
+          branchPendingTotal={branchPendingTotal}
+          onEnterCentral={(warehouseId) =>
+            navigateTo({ view: 'WAREHOUSE_HUB', warehouseId })
+          }
+          onEnterBranches={() => navigateTo({ view: 'BRANCH_LIST' })}
         />
-      ) : selectedBranchWarehouse ? (
-        <WarehouseWorkspace
-          warehouse={selectedBranchWarehouse}
-          currentUser={currentUser}
-          showBackToBranches={isAdmin || accessibleBranchCount > 1}
-          onBackToBranches={() => setSelectedBranchId(null)}
-          onOpenPrint={setPrintDocument}
-        />
-      ) : (
+      )}
+
+      {currentRoute.view === 'BRANCH_LIST' && (
         <WarehouseSelectorGrid
-          onEnterWarehouse={(wh) => setSelectedBranchId(wh.id)}
+          onEnterWarehouse={(wh) =>
+            navigateTo({ view: 'WAREHOUSE_HUB', warehouseId: wh.id })
+          }
+        />
+      )}
+
+      {currentRoute.view === 'WAREHOUSE_HUB' && activeWarehouse && (
+        <WarehouseActionHub
+          warehouse={activeWarehouse}
+          currentUser={currentUser}
+          onSelectPlugin={(pluginId) =>
+            navigateTo({
+              view: 'MODULE',
+              warehouseId: activeWarehouse.id,
+              pluginId,
+            })
+          }
+        />
+      )}
+
+      {currentRoute.view === 'MODULE' && activeWarehouse && (
+        <ModuleScreenShell
+          warehouse={activeWarehouse}
+          pluginId={currentRoute.pluginId}
+          currentUser={currentUser}
+          onOpenPrint={setPrintDocument}
         />
       )}
 

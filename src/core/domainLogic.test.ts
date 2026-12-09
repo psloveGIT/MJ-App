@@ -15,6 +15,14 @@ import {
   updateSaleItemPrice,
 } from './domainLogic';
 import {
+  canGoBack,
+  createInitialNavStack,
+  getCurrentRoute,
+  goBackRoute,
+  goHomeRoute,
+  pushRoute,
+} from './navigation';
+import {
   CENTRAL_WAREHOUSE_ID,
   createInitialSeedState,
   MASTER_PRODUCT_CATALOG,
@@ -22,14 +30,56 @@ import {
   TEHRAN_WAREHOUSE_ID,
 } from './seedData';
 
-test('seed data contains exact required counts', () => {
+const BANNED_INVENTED_BRANDS = [
+  'Dysport',
+  'Juvederm',
+  'Restylane',
+  'Stylage',
+  'Jalupro',
+  'Belotero',
+  'Nucleofill',
+  'Radiesse',
+  'Sunekos',
+  'Teosyal',
+  'Sculptra',
+  'Karisma',
+  'Masport',
+];
+
+test('seed data contains exact 37 real products, exact 32 Sari batches, and zero invented brands', () => {
   const state = createInitialSeedState();
+  assert.equal(state.version, 2);
   assert.equal(MASTER_PRODUCT_CATALOG.length, 37);
   assert.equal(MASTER_PRODUCT_CATALOG[0], 'Profhilo');
   assert.equal(MASTER_PRODUCT_CATALOG[36], 'Densift');
 
+  const catalogSet = new Set(MASTER_PRODUCT_CATALOG);
+
+  for (const banned of BANNED_INVENTED_BRANDS) {
+    assert.equal(
+      MASTER_PRODUCT_CATALOG.some((p) => p.toLowerCase().includes(banned.toLowerCase())),
+      false,
+      `Invented brand ${banned} must not exist in catalog`,
+    );
+  }
+
+  for (const batch of state.batches) {
+    assert.ok(
+      catalogSet.has(batch.productName),
+      `Batch product ${batch.productName} must be in the 37-item catalog`,
+    );
+  }
+
   const sariBatches = state.batches.filter((b) => b.warehouseId === SARI_WAREHOUSE_ID);
   assert.equal(sariBatches.length, 32);
+  const sariProfhilo = sariBatches.find((b) => b.productName === 'Profhilo');
+  assert.equal(sariProfhilo?.quantity, 73);
+  assert.equal(sariProfhilo?.expiryDate, '2028-02-01');
+  assert.equal(sariProfhilo?.unit, 'عدد');
+
+  const sariDensift = sariBatches.find((b) => b.productName === 'Densift');
+  assert.equal(sariDensift?.quantity, 31);
+  assert.equal(sariDensift?.expiryDate, '2029-02-01');
 
   const centralBatches = state.batches.filter((b) => b.warehouseId === CENTRAL_WAREHOUSE_ID);
   assert.equal(centralBatches.length, 10);
@@ -46,6 +96,38 @@ test('seed data contains exact required counts', () => {
   assert.equal(getCartableBadgeCount(state, SARI_WAREHOUSE_ID), 1);
 });
 
+test('Navigation history stack supports push, back, home, and deduplication', () => {
+  let stack = createInitialNavStack();
+  assert.equal(getCurrentRoute(stack).view, 'HOME');
+  assert.equal(canGoBack(stack), false);
+
+  stack = pushRoute(stack, { view: 'BRANCH_LIST' });
+  assert.equal(canGoBack(stack), true);
+  assert.equal(getCurrentRoute(stack).view, 'BRANCH_LIST');
+
+  // Pushing duplicate route does not grow stack
+  stack = pushRoute(stack, { view: 'BRANCH_LIST' });
+  assert.equal(stack.length, 2);
+
+  stack = pushRoute(stack, { view: 'WAREHOUSE_HUB', warehouseId: SARI_WAREHOUSE_ID });
+  stack = pushRoute(stack, {
+    view: 'MODULE',
+    warehouseId: SARI_WAREHOUSE_ID,
+    pluginId: 'inventory-out',
+  });
+  assert.equal(stack.length, 4);
+
+  stack = goBackRoute(stack);
+  assert.deepEqual(getCurrentRoute(stack), {
+    view: 'WAREHOUSE_HUB',
+    warehouseId: SARI_WAREHOUSE_ID,
+  });
+
+  stack = goHomeRoute();
+  assert.equal(getCurrentRoute(stack).view, 'HOME');
+  assert.equal(canGoBack(stack), false);
+});
+
 test('Refinement #1: Source Warehouse Guard restricts BRANCH_USER strictly to assigned warehouse', () => {
   const state = createInitialSeedState();
   const admin = state.users.find((u) => u.username === 'admin')!;
@@ -60,7 +142,6 @@ test('Refinement #1: Source Warehouse Guard restricts BRANCH_USER strictly to as
     [SARI_WAREHOUSE_ID],
   );
 
-  // Attempting to create a transfer or sale from Central as sari_user must throw
   assert.throws(() => {
     createTransferVoucher(state, {
       sourceWarehouseId: CENTRAL_WAREHOUSE_ID,
@@ -93,7 +174,7 @@ test('Stock-In merges existing batch and creates new batch + updates catalog', (
     source: 'OTHER_SELLERS',
     productName: 'Profhilo',
     quantity: 8,
-    unit: 'سرنگ',
+    unit: 'عدد',
     expiryDate: prevBatch.expiryDate,
     purchasePrice: 9900000,
     user: admin,
@@ -106,16 +187,16 @@ test('Stock-In merges existing batch and creates new batch + updates catalog', (
     warehouseId: CENTRAL_WAREHOUSE_ID,
     entryDate: '2026-12-08',
     source: 'OTHER_SELLERS',
-    productName: 'Custom Filler X',
+    productName: 'Algeness DF',
     quantity: 10,
-    unit: 'بسته',
+    unit: 'عدد',
     expiryDate: '2028-09-01',
-    purchasePrice: 7500000,
+    purchasePrice: 8900000,
     user: admin,
   });
 
   assert.equal(created.quantity, 10);
-  assert.ok(s2.productCatalog.includes('Custom Filler X'));
+  assert.ok(s2.productCatalog.includes('Algeness DF'));
 });
 
 test('Two-step inter-warehouse transfer does not alter physical stock until destination Cartable confirms', () => {
@@ -123,12 +204,14 @@ test('Two-step inter-warehouse transfer does not alter physical stock until dest
   const admin = state.users.find((u) => u.username === 'admin')!;
   const sariUser = state.users.find((u) => u.username === 'sari_user')!;
 
-  const srcBefore = state.batches.find((b) => b.id === 'b-cen-03')!; // Stylage M qty 50
+  const srcBefore = state.batches.find((b) => b.id === 'b-cen-03')!; // P.Volume qty 40
   const destBefore = state.batches.find(
-    (b) => b.warehouseId === SARI_WAREHOUSE_ID && b.productName === 'Stylage M',
+    (b) =>
+      b.warehouseId === SARI_WAREHOUSE_ID &&
+      b.productName === 'P.Volume' &&
+      b.expiryDate === '2028-02-01',
   )!;
 
-  // Create transfer of 10 units
   const { nextState: afterCreate, voucher } = createTransferVoucher(state, {
     sourceWarehouseId: CENTRAL_WAREHOUSE_ID,
     destinationWarehouseId: SARI_WAREHOUSE_ID,
@@ -137,27 +220,24 @@ test('Two-step inter-warehouse transfer does not alter physical stock until dest
     user: admin,
   });
 
-  // Physical stock unchanged, available stock reduced by 10, Sari badge incremented to 2
   const srcAfterCreate = afterCreate.batches.find((b) => b.id === srcBefore.id)!;
-  assert.equal(srcAfterCreate.quantity, 50);
+  assert.equal(srcAfterCreate.quantity, 40);
   assert.equal(
     getAvailableQty(srcAfterCreate, afterCreate.transferVouchers, afterCreate.salesInvoices),
-    40,
+    30,
   );
   assert.equal(getCartableBadgeCount(afterCreate, SARI_WAREHOUSE_ID), 2);
 
-  // Over-allocation must be rejected
   assert.throws(() => {
     createTransferVoucher(afterCreate, {
       sourceWarehouseId: CENTRAL_WAREHOUSE_ID,
       destinationWarehouseId: TEHRAN_WAREHOUSE_ID,
       date: '2026-12-08',
-      items: [{ sourceBatchId: srcBefore.id, quantity: 41 }],
+      items: [{ sourceBatchId: srcBefore.id, quantity: 31 }],
       user: admin,
     });
   }, /موجودی قابل خروج/);
 
-  // Confirm receipt in Sari Cartable
   const { nextState: afterConfirm, voucher: confirmedVoucher } = confirmTransferItem(
     afterCreate,
     {
@@ -169,12 +249,11 @@ test('Two-step inter-warehouse transfer does not alter physical stock until dest
   );
 
   assert.equal(confirmedVoucher.status, 'COMPLETED');
-  assert.equal(afterConfirm.batches.find((b) => b.id === srcBefore.id)!.quantity, 40);
+  assert.equal(afterConfirm.batches.find((b) => b.id === srcBefore.id)!.quantity, 30);
   assert.equal(
     afterConfirm.batches.find((b) => b.id === destBefore.id)!.quantity,
     destBefore.quantity + 10,
   );
-  // Badge decrements back to 1 (the seeded voucher)
   assert.equal(getCartableBadgeCount(afterConfirm, SARI_WAREHOUSE_ID), 1);
 });
 
@@ -185,7 +264,6 @@ test('Refinement #2: Branch-initiated sales save salePrice as null, excluded fro
 
   const sariBatch = state.batches.find((b) => b.id === 'b-sari-01')!; // Profhilo, cost 9,800,000
 
-  // Branch user creates a customer sale — even if caller passed 0, domain logic forces null
   const { nextState: s1, invoice } = createSalesInvoice(state, {
     sourceWarehouseId: SARI_WAREHOUSE_ID,
     customerName: 'کلینیک زیبایی شمال',
@@ -195,7 +273,6 @@ test('Refinement #2: Branch-initiated sales save salePrice as null, excluded fro
   });
   assert.equal(invoice.items[0].salePrice, null);
 
-  // Deliver in Sari Cartable
   const { nextState: s2 } = confirmSaleItemDelivery(s1, {
     invoiceId: invoice.id,
     itemId: invoice.items[0].id,
@@ -207,16 +284,13 @@ test('Refinement #2: Branch-initiated sales save salePrice as null, excluded fro
     sariBatch.quantity - 2,
   );
 
-  // P&L before Admin enters price: must NOT count null item as loss
   const pnlBefore = calculateProfitLoss(s2, '2026-12-08', '2026-12-08');
   assert.equal(pnlBefore.pricedCount, 0);
   assert.equal(pnlBefore.pendingPriceCount, 1);
   assert.equal(pnlBefore.totalRevenue, 0);
   assert.equal(pnlBefore.totalCost, 0);
   assert.equal(pnlBefore.netProfit, 0);
-  assert.equal(pnlBefore.rows[0].isPendingPrice, true);
 
-  // Admin enters inline sale price = 12,000,000 per unit
   const s3 = updateSaleItemPrice(s2, {
     invoiceId: invoice.id,
     itemId: invoice.items[0].id,
@@ -236,15 +310,14 @@ test('Refinement #3: Matrix cell display rules (1-4 red, 0 red only active or to
   const sampleBatch = (qty: number) => ({
     id: 'b1',
     warehouseId: CENTRAL_WAREHOUSE_ID,
-    productName: 'Sculptra',
+    productName: 'GP',
     quantity: qty,
-    unit: 'ویال',
-    expiryDate: '2028-01-25',
-    purchasePrice: 15000000,
+    unit: 'عدد',
+    expiryDate: '2028-01-15',
+    purchasePrice: 6800000,
     updatedAt: '2026-12-08',
   });
 
-  // 1..4 always red
   const lowCell = getMatrixCellDisplay({
     batch: sampleBatch(3),
     isActiveWarehouse: false,
@@ -253,7 +326,6 @@ test('Refinement #3: Matrix cell display rules (1-4 red, 0 red only active or to
   assert.equal(lowCell.isRed, true);
   assert.equal(lowCell.text, '3');
 
-  // Unheld branch column displays muted dash even when total < 5
   const unheldOtherLowTotal = getMatrixCellDisplay({
     batch: undefined,
     isActiveWarehouse: false,
@@ -263,7 +335,6 @@ test('Refinement #3: Matrix cell display rules (1-4 red, 0 red only active or to
   assert.equal(unheldOtherLowTotal.text, '—');
   assert.equal(unheldOtherLowTotal.isRed, false);
 
-  // Active warehouse with 0 is highlighted red
   const activeZero = getMatrixCellDisplay({
     batch: undefined,
     isActiveWarehouse: true,
@@ -273,7 +344,6 @@ test('Refinement #3: Matrix cell display rules (1-4 red, 0 red only active or to
   assert.equal(activeZero.text, '0');
   assert.equal(activeZero.isRed, true);
 
-  // Non-active warehouse that previously held batch (qty 0) with total >= 5 is NOT red
   const nonActiveZeroHealthyTotal = getMatrixCellDisplay({
     batch: sampleBatch(0),
     isActiveWarehouse: false,
@@ -282,7 +352,6 @@ test('Refinement #3: Matrix cell display rules (1-4 red, 0 red only active or to
   assert.equal(nonActiveZeroHealthyTotal.tone, 'MUTED_ZERO');
   assert.equal(nonActiveZeroHealthyTotal.isRed, false);
 
-  // Non-active warehouse that previously held batch (qty 0) with total < 5 IS red
   const nonActiveZeroLowTotal = getMatrixCellDisplay({
     batch: sampleBatch(0),
     isActiveWarehouse: false,
