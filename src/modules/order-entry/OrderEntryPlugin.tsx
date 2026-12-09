@@ -9,17 +9,22 @@ import {
   Search,
   ShoppingBag,
   Trash2,
-  UserPlus,
-  X,
   XCircle,
 } from 'lucide-react';
+import { CustomerManageableSelect } from '../../components/ManageableSelect';
+import { ShamsiDatePicker } from '../../components/ShamsiDatePicker';
 import { useApp } from '../../context/AppContext';
-import { formatNumber, formatToman, getTodayIsoDate } from '../../core/domainLogic';
+import {
+  formatNumber,
+  formatToman,
+  getTodayShamsiDate,
+} from '../../core/domainLogic';
 import {
   DELIVERY_TIME_WINDOWS,
   type Customer,
   type GlobalPluginComponentProps,
 } from '../../core/types';
+import { formatShamsiDisplay } from '../../utils/jalali';
 
 interface OrderBasketRow {
   productName: string;
@@ -31,28 +36,29 @@ interface OrderBasketRow {
 const CUSTOM_WINDOW_VALUE = '__CUSTOM__';
 
 /**
- * Upgraded Blind-Inventory Order Entry Plugin ("ثبت سفارش"):
+ * Blind-Inventory Order Entry Plugin ("ثبت سفارش"):
  * Accessible ONLY to MARKETER and ADMIN.
- * Strictly renders product names ONLY from the real 49-product catalog —
+ * Strictly renders product names ONLY from the canonical 38-product catalog —
  * ZERO stock quantities, ZERO expiry dates, ZERO warehouse details, ZERO purchase prices.
  */
 export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
   currentUser,
 }) => {
-  const { state, addCustomer, submitCustomerOrder } = useApp();
+  const {
+    state,
+    addCustomer,
+    updateCustomer,
+    deleteCustomer,
+    submitCustomerOrder,
+  } = useApp();
 
-  // Customer selector & inline "+ افزودن خریدار جدید" modal state
-  const [customerSearch, setCustomerSearch] = useState('');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
-  const [newCustModalOpen, setNewCustModalOpen] = useState(false);
-  const [newCustName, setNewCustName] = useState('');
-  const [newCustPhone, setNewCustPhone] = useState('');
-  const [newCustAddress, setNewCustAddress] = useState('');
-  const [newCustError, setNewCustError] = useState<string | null>(null);
 
-  // Delivery & payment terms
+  // Delivery & payment terms (100% Shamsi date)
   const [paymentTermDays, setPaymentTermDays] = useState('0');
-  const [requestedDeliveryDate, setRequestedDeliveryDate] = useState(getTodayIsoDate());
+  const [requestedDeliveryDate, setRequestedDeliveryDate] = useState(
+    getTodayShamsiDate(),
+  );
   const [deliveryWindowOption, setDeliveryWindowOption] = useState(
     DELIVERY_TIME_WINDOWS[0],
   );
@@ -73,17 +79,6 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
       </div>
     );
   }
-
-  const filteredCustomers = useMemo(() => {
-    const q = customerSearch.trim().toLowerCase();
-    if (!q) return state.customers;
-    return state.customers.filter(
-      (c) =>
-        c.name.toLowerCase().includes(q) ||
-        c.phone.includes(q) ||
-        c.address.toLowerCase().includes(q),
-    );
-  }, [state.customers, customerSearch]);
 
   const selectedCustomer: Customer | undefined = useMemo(
     () => state.customers.find((c) => c.id === selectedCustomerId),
@@ -115,26 +110,6 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
       return sum;
     }, 0);
   }, [basket]);
-
-  const handleCreateCustomer = (e: React.FormEvent) => {
-    e.preventDefault();
-    setNewCustError(null);
-    const res = addCustomer({
-      name: newCustName,
-      phone: newCustPhone,
-      address: newCustAddress,
-    });
-    if (!res.ok || !res.customer) {
-      setNewCustError(res.error ?? 'خطا در ثبت خریدار جدید.');
-      return;
-    }
-    setSelectedCustomerId(res.customer.id);
-    setNewCustName('');
-    setNewCustPhone('');
-    setNewCustAddress('');
-    setNewCustModalOpen(false);
-    setFeedback(null);
-  };
 
   const handleAddProduct = (productName: string) => {
     setFeedback(null);
@@ -195,7 +170,7 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
     if (!requestedDeliveryDate.trim()) {
       setFeedback({
         type: 'error',
-        text: 'لطفاً تاریخ تحویل محصول را مشخص کنید.',
+        text: 'لطفاً تاریخ شمسی تحویل محصول را مشخص کنید.',
       });
       return;
     }
@@ -288,7 +263,7 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
     });
     setBasket([]);
     setPaymentTermDays('0');
-    setRequestedDeliveryDate(getTodayIsoDate());
+    setRequestedDeliveryDate(getTodayShamsiDate());
     setDeliveryWindowOption(DELIVERY_TIME_WINDOWS[0]);
     setCustomDeliveryWindow('');
   };
@@ -302,7 +277,7 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Right Column (RTL start): Searchable 49-Product Catalog (Names ONLY) */}
+        {/* Right Column (RTL start): Searchable Canonical Product Catalog (Names ONLY) */}
         <section className="lg:col-span-5 bg-white border border-[#E6E4DD] rounded-xl overflow-hidden">
           <div className="p-4 sm:p-5 border-b border-[#E6E4DD] space-y-3">
             <div className="flex items-center justify-between">
@@ -390,71 +365,37 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
               </span>
             </div>
 
-            {/* 1. Customer Selection Directory */}
+            {/* 1. Searchable & Manageable Customer Directory (with Latin Short Code) */}
             <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label
-                  htmlFor="order-customer-select"
-                  className="text-xs font-semibold text-[#18181B]"
-                >
-                  انتخاب خریدار
-                </label>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNewCustError(null);
-                    setNewCustModalOpen(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#1D4ED8]/25 rounded-lg transition-colors"
-                >
-                  <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>+ افزودن خریدار جدید</span>
-                </button>
-              </div>
+              <label className="block text-xs font-semibold text-[#18181B]">
+                انتخاب یا مدیریت خریدار
+              </label>
 
-              {state.customers.length > 0 && (
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-                  <div className="sm:col-span-5 relative">
-                    <Search
-                      className="w-3.5 h-3.5 text-[#64645F] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                      aria-hidden="true"
-                    />
-                    <input
-                      type="search"
-                      aria-label="جستجوی خریدار"
-                      value={customerSearch}
-                      onChange={(e) => setCustomerSearch(e.target.value)}
-                      placeholder="جستجوی نام یا تلفن خریدار..."
-                      className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg pr-8 pl-3 py-2 text-xs focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
-                    />
-                  </div>
-                  <div className="sm:col-span-7">
-                    <select
-                      id="order-customer-select"
-                      value={selectedCustomerId}
-                      onChange={(e) => setSelectedCustomerId(e.target.value)}
-                      className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
-                    >
-                      <option value="">— انتخاب خریدار از لیست —</option>
-                      {filteredCustomers.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name} ({c.phone})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              )}
-
-              {state.customers.length === 0 && (
-                <div className="bg-[#F8F7F4] border border-dashed border-[#E6E4DD] rounded-lg p-4 text-center text-xs text-[#64645F]">
-                  هنوز خریداری ثبت نشده است. روی دکمه «+ افزودن خریدار جدید» کلیک کنید.
-                </div>
-              )}
+              <CustomerManageableSelect
+                customers={state.customers}
+                selectedCustomerId={selectedCustomerId}
+                onSelect={(cust) => {
+                  setSelectedCustomerId(cust?.id ?? '');
+                  setFeedback(null);
+                }}
+                onAdd={addCustomer}
+                onUpdate={updateCustomer}
+                onDelete={deleteCustomer}
+              />
 
               {selectedCustomer && (
                 <div className="bg-[#EFF6FF]/60 border border-[#1D4ED8]/20 rounded-lg px-4 py-3 text-xs space-y-1">
-                  <div className="font-bold text-[#18181B]">{selectedCustomer.name}</div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-[#18181B]">
+                      {selectedCustomer.name}
+                    </span>
+                    <span
+                      dir="ltr"
+                      className="font-latin text-[11px] font-bold px-1.5 py-0.5 rounded bg-white border border-[#1D4ED8]/25 text-[#1D4ED8]"
+                    >
+                      {selectedCustomer.shortCode}
+                    </span>
+                  </div>
                   <div className="flex flex-wrap items-center gap-4 text-[#64645F]">
                     <span className="inline-flex items-center gap-1">
                       <Phone className="w-3.5 h-3.5 text-[#1D4ED8]" aria-hidden="true" />
@@ -471,7 +412,7 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
               )}
             </div>
 
-            {/* 2. Delivery & Payment Terms (shown after selecting Customer) */}
+            {/* 2. Delivery & Payment Terms (Shamsi Date Picker) */}
             {selectedCustomer && (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 p-4 bg-[#F8F7F4] border border-[#E6E4DD] rounded-xl">
                 <div>
@@ -498,15 +439,13 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
                     htmlFor="order-delivery-date"
                     className="block text-[11px] font-semibold text-[#18181B] mb-1"
                   >
-                    تاریخ تحویل محصول
+                    تاریخ تحویل محصول (شمسی)
                   </label>
-                  <input
+                  <ShamsiDatePicker
                     id="order-delivery-date"
-                    type="date"
-                    dir="ltr"
                     value={requestedDeliveryDate}
-                    onChange={(e) => setRequestedDeliveryDate(e.target.value)}
-                    className="w-full bg-white border border-[#E6E4DD] rounded-lg px-3 py-2 text-xs font-latin text-left focus:outline-none focus:border-[#1D4ED8]"
+                    onChange={setRequestedDeliveryDate}
+                    compact
                   />
                 </div>
 
@@ -674,7 +613,9 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
 
               {basketGrandTotal > 0 && (
                 <div className="flex items-center justify-between bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-4 py-2.5 text-xs">
-                  <span className="text-[#64645F]">جمع کل مبلغ سفارش (بدون اشانتیون):</span>
+                  <span className="text-[#64645F]">
+                    جمع کل مبلغ سفارش (بدون اشانتیون):
+                  </span>
                   <strong className="text-sm text-[#18181B] tabular-nums">
                     {formatToman(basketGrandTotal)}
                   </strong>
@@ -744,7 +685,7 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
                         <span className="text-[#64645F]">
                           تحویل:{' '}
                           <span dir="ltr" className="font-latin">
-                            {ord.requestedDeliveryDate}
+                            {formatShamsiDisplay(ord.requestedDeliveryDate)}
                           </span>{' '}
                           ({ord.deliveryTimeWindow})
                         </span>
@@ -794,114 +735,6 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
           </div>
         </section>
       </div>
-
-      {/* Inline "+ افزودن خریدار جدید" Modal */}
-      {newCustModalOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="new-customer-modal-title"
-        >
-          <div className="w-full max-w-md bg-white border border-[#E6E4DD] rounded-xl overflow-hidden shadow-lg">
-            <div className="px-5 py-4 border-b border-[#E6E4DD] flex items-center justify-between">
-              <h2
-                id="new-customer-modal-title"
-                className="text-sm font-bold text-[#18181B]"
-              >
-                افزودن خریدار جدید
-              </h2>
-              <button
-                type="button"
-                aria-label="بستن پنجره افزودن خریدار"
-                onClick={() => setNewCustModalOpen(false)}
-                className="p-1 text-[#64645F] hover:text-[#18181B]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreateCustomer} className="p-5 space-y-4">
-              <div>
-                <label
-                  htmlFor="new-cust-name"
-                  className="block text-xs font-medium text-[#18181B] mb-1"
-                >
-                  نام خریدار / کلینیک / پزشک
-                </label>
-                <input
-                  id="new-cust-name"
-                  type="text"
-                  value={newCustName}
-                  onChange={(e) => setNewCustName(e.target.value)}
-                  placeholder="مثلاً: کلینیک تخصصی زیبایی سپهر"
-                  className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="new-cust-phone"
-                  className="block text-xs font-medium text-[#18181B] mb-1"
-                >
-                  شماره تلفن
-                </label>
-                <input
-                  id="new-cust-phone"
-                  type="tel"
-                  dir="ltr"
-                  value={newCustPhone}
-                  onChange={(e) => setNewCustPhone(e.target.value)}
-                  placeholder="09121234567"
-                  className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-sm font-latin text-left focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="new-cust-address"
-                  className="block text-xs font-medium text-[#18181B] mb-1"
-                >
-                  آدرس
-                </label>
-                <textarea
-                  id="new-cust-address"
-                  rows={3}
-                  value={newCustAddress}
-                  onChange={(e) => setNewCustAddress(e.target.value)}
-                  placeholder="نشانی دقیق تحویل..."
-                  className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
-                />
-              </div>
-
-              {newCustError && (
-                <div
-                  role="alert"
-                  className="bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-xs rounded-lg px-3 py-2"
-                >
-                  {newCustError}
-                </div>
-              )}
-
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setNewCustModalOpen(false)}
-                  className="px-4 py-2 text-xs font-medium text-[#64645F] border border-[#E6E4DD] rounded-lg hover:bg-[#F8F7F4]"
-                >
-                  انصراف
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg"
-                >
-                  ذخیره و انتخاب خریدار
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
     </main>
   );
 };

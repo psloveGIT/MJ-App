@@ -5,20 +5,20 @@ import {
   FileCheck2,
   Send,
 } from 'lucide-react';
+import { ShamsiDatePicker } from '../../components/ShamsiDatePicker';
 import { useApp } from '../../context/AppContext';
 import {
   formatNumber,
   formatToman,
-  getTodayIsoDate,
+  getTodayShamsiDate,
 } from '../../core/domainLogic';
 import type { CheckDocType, GlobalPluginComponentProps } from '../../core/types';
+import { formatShamsiDisplay } from '../../utils/jalali';
 
 /**
  * Checks & Documents Cartable Module ("کارتابل چک و اسناد"):
  * Accessible to ALL roles (ADMIN, BRANCH_USER, MARKETER).
- * Two-section interface:
- * 1) ثبت و ارسال چک / سند جدید
- * 2) اسناد ارسالی من (tracks status: در انتظار وصول -> وصول شده once Admin confirms)
+ * Uses 100% Shamsi dates.
  */
 export const ChecksDocsPlugin: React.FC<GlobalPluginComponentProps> = ({
   currentUser,
@@ -33,7 +33,7 @@ export const ChecksDocsPlugin: React.FC<GlobalPluginComponentProps> = ({
   const [destinationWarehouseId, setDestinationWarehouseId] = useState(
     state.warehouses[0]?.id ?? '',
   );
-  const [sentDate, setSentDate] = useState(getTodayIsoDate());
+  const [sentDate, setSentDate] = useState(getTodayShamsiDate());
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -45,8 +45,7 @@ export const ChecksDocsPlugin: React.FC<GlobalPluginComponentProps> = ({
   );
 
   const mySentDocs = useMemo(
-    () =>
-      state.checksDocs.filter((d) => d.senderUserId === currentUser.id),
+    () => state.checksDocs.filter((d) => d.senderUserId === currentUser.id),
     [state.checksDocs, currentUser.id],
   );
 
@@ -63,7 +62,7 @@ export const ChecksDocsPlugin: React.FC<GlobalPluginComponentProps> = ({
       return;
     }
     if (!sentDate.trim()) {
-      setFeedback({ type: 'error', text: 'لطفاً تاریخ ارسال را مشخص کنید.' });
+      setFeedback({ type: 'error', text: 'لطفاً تاریخ شمسی ارسال را مشخص کنید.' });
       return;
     }
 
@@ -103,7 +102,7 @@ export const ChecksDocsPlugin: React.FC<GlobalPluginComponentProps> = ({
     setDocumentNumber('');
     setDocDate('');
     setAmount('');
-    setSentDate(getTodayIsoDate());
+    setSentDate(getTodayShamsiDate());
   };
 
   return (
@@ -176,7 +175,7 @@ export const ChecksDocsPlugin: React.FC<GlobalPluginComponentProps> = ({
               />
             </div>
 
-            {/* Optional Document Number & Document Date */}
+            {/* Optional Document Number & Document Date (Shamsi) */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label
@@ -201,15 +200,15 @@ export const ChecksDocsPlugin: React.FC<GlobalPluginComponentProps> = ({
                   htmlFor="chk-doc-date"
                   className="block text-xs font-medium text-[#18181B] mb-1"
                 >
-                  تاریخ سند (اختیاری)
+                  تاریخ سند (شمسی - اختیاری)
                 </label>
-                <input
+                <ShamsiDatePicker
                   id="chk-doc-date"
-                  type="date"
-                  dir="ltr"
                   value={docDate}
-                  onChange={(e) => setDocDate(e.target.value)}
-                  className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-xs font-latin text-left focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
+                  onChange={setDocDate}
+                  placeholder="انتخاب تاریخ"
+                  allowClear
+                  compact
                 />
               </div>
             </div>
@@ -233,7 +232,7 @@ export const ChecksDocsPlugin: React.FC<GlobalPluginComponentProps> = ({
               />
             </div>
 
-            {/* Destination Warehouse & Sent Date */}
+            {/* Destination Warehouse & Sent Date (Shamsi) */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label
@@ -261,15 +260,13 @@ export const ChecksDocsPlugin: React.FC<GlobalPluginComponentProps> = ({
                   htmlFor="chk-sent-date"
                   className="block text-xs font-semibold text-[#18181B] mb-1"
                 >
-                  تاریخ ارسال <span className="text-[#DC2626]">*</span>
+                  تاریخ ارسال (شمسی) <span className="text-[#DC2626]">*</span>
                 </label>
-                <input
+                <ShamsiDatePicker
                   id="chk-sent-date"
-                  type="date"
-                  dir="ltr"
                   value={sentDate}
-                  onChange={(e) => setSentDate(e.target.value)}
-                  className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-xs font-latin text-left focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
+                  onChange={setSentDate}
+                  compact
                 />
               </div>
             </div>
@@ -333,7 +330,10 @@ export const ChecksDocsPlugin: React.FC<GlobalPluginComponentProps> = ({
                           {doc.type === 'CHECK' ? 'چک' : 'سند'}
                         </div>
                         {doc.documentNumber && (
-                          <div dir="ltr" className="font-latin text-[11px] text-[#64645F]">
+                          <div
+                            dir="ltr"
+                            className="font-latin text-[11px] text-[#64645F]"
+                          >
                             {doc.documentNumber}
                           </div>
                         )}
@@ -347,7 +347,7 @@ export const ChecksDocsPlugin: React.FC<GlobalPluginComponentProps> = ({
                           <div className="text-[11px] text-[#64645F] mt-0.5">
                             تاریخ سند:{' '}
                             <span dir="ltr" className="font-latin">
-                              {doc.docDate}
+                              {formatShamsiDisplay(doc.docDate)}
                             </span>
                           </div>
                         )}
@@ -363,8 +363,11 @@ export const ChecksDocsPlugin: React.FC<GlobalPluginComponentProps> = ({
                         {whMap.get(doc.destinationWarehouseId) ?? '—'}
                       </td>
 
-                      <td className="py-3 px-3 whitespace-nowrap font-latin text-[#64645F]" dir="ltr">
-                        {doc.sentDate}
+                      <td
+                        className="py-3 px-3 whitespace-nowrap font-latin text-[#64645F]"
+                        dir="ltr"
+                      >
+                        {formatShamsiDisplay(doc.sentDate)}
                       </td>
 
                       <td className="py-3 px-4 whitespace-nowrap">
@@ -379,7 +382,7 @@ export const ChecksDocsPlugin: React.FC<GlobalPluginComponentProps> = ({
                                 dir="ltr"
                                 className="font-latin text-[10px] text-[#64645F]"
                               >
-                                {doc.receivedAt}
+                                {formatShamsiDisplay(doc.receivedAt)}
                               </span>
                             )}
                           </div>

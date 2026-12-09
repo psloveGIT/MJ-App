@@ -10,6 +10,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { CustomerManageableSelect } from '../../components/ManageableSelect';
+import { ShamsiDatePicker } from '../../components/ShamsiDatePicker';
 import { useApp } from '../../context/AppContext';
 import {
   buildCustomerReports,
@@ -20,6 +22,7 @@ import {
   type CustomerReportRow,
 } from '../../core/domainLogic';
 import type { GlobalPluginComponentProps } from '../../core/types';
+import { formatShamsiDisplay } from '../../utils/jalali';
 
 /**
  * Customers Report & Account History Plugin ("مشتریان"):
@@ -29,11 +32,13 @@ export const CustomersPlugin: React.FC<GlobalPluginComponentProps> = ({
   currentUser,
   onOpenPrint,
 }) => {
-  const { state } = useApp();
+  const { state, addCustomer, updateCustomer, deleteCustomer } = useApp();
 
   const [nameFilter, setNameFilter] = useState('');
   const [phoneFilter, setPhoneFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | CustomerAccountStatus>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | CustomerAccountStatus>(
+    'ALL',
+  );
   const [warehouseFilter, setWarehouseFilter] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -54,6 +59,11 @@ export const CustomersPlugin: React.FC<GlobalPluginComponentProps> = ({
     [state.warehouses],
   );
 
+  const customerMap = useMemo(
+    () => new Map(state.customers.map((c) => [c.id, c])),
+    [state.customers],
+  );
+
   const allReports = useMemo(
     () =>
       buildCustomerReports(state, {
@@ -68,12 +78,20 @@ export const CustomersPlugin: React.FC<GlobalPluginComponentProps> = ({
     const nq = nameFilter.trim().toLowerCase();
     const pq = phoneFilter.trim().toLowerCase();
     return allReports.filter((row) => {
-      if (nq && !row.name.toLowerCase().includes(nq)) return false;
+      const custShortCode =
+        customerMap.get(row.customerId)?.shortCode?.toLowerCase() ?? '';
+      if (
+        nq &&
+        !row.name.toLowerCase().includes(nq) &&
+        !custShortCode.includes(nq)
+      ) {
+        return false;
+      }
       if (pq && !row.phone.toLowerCase().includes(pq)) return false;
       if (statusFilter !== 'ALL' && row.accountStatus !== statusFilter) return false;
       return true;
     });
-  }, [allReports, nameFilter, phoneFilter, statusFilter]);
+  }, [allReports, nameFilter, phoneFilter, statusFilter, customerMap]);
 
   const selectedCustomer: CustomerReportRow | null = useMemo(() => {
     if (!selectedCustomerId) return null;
@@ -114,18 +132,28 @@ export const CustomersPlugin: React.FC<GlobalPluginComponentProps> = ({
 
   return (
     <main className="no-print max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
-      {/* Header */}
-      <div className="pb-4 border-b border-[#E6E4DD] flex flex-wrap items-center justify-between gap-3">
+      {/* Header + Quick Customer Directory Management */}
+      <div className="pb-4 border-b border-[#E6E4DD] flex flex-wrap items-center justify-between gap-4">
         <div>
           <div className="text-xs text-[#64645F]">مدیریت مالی و ارتباط با مشتریان</div>
-          <h1 className="text-xl font-bold text-[#18181B] mt-0.5">مشتریان</h1>
+          <h1 className="text-xl font-bold text-[#18181B] mt-0.5">
+            مشتریان ({formatNumber(filteredReports.length)})
+          </h1>
         </div>
-        <span className="text-xs text-[#64645F] tabular-nums">
-          {formatNumber(filteredReports.length)} مشتری
-        </span>
+        <div className="w-full sm:w-[420px]">
+          <CustomerManageableSelect
+            customers={state.customers}
+            selectedCustomerId={selectedCustomerId ?? ''}
+            onSelect={(cust) => setSelectedCustomerId(cust?.id ?? null)}
+            onAdd={addCustomer}
+            onUpdate={updateCustomer}
+            onDelete={deleteCustomer}
+            placeholder="انتخاب سریع یا مدیریت خریداران..."
+          />
+        </div>
       </div>
 
-      {/* Multi-Column Filter Bar */}
+      {/* Multi-Column Filter Bar (100% Shamsi Date Pickers) */}
       <section className="bg-white border border-[#E6E4DD] rounded-xl p-4 sm:p-5">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3.5">
           <div>
@@ -133,7 +161,7 @@ export const CustomersPlugin: React.FC<GlobalPluginComponentProps> = ({
               htmlFor="cust-filter-name"
               className="block text-[11px] font-semibold text-[#18181B] mb-1"
             >
-              نام خریدار
+              نام یا کد اختصاری خریدار
             </label>
             <div className="relative">
               <Search
@@ -145,7 +173,7 @@ export const CustomersPlugin: React.FC<GlobalPluginComponentProps> = ({
                 type="search"
                 value={nameFilter}
                 onChange={(e) => setNameFilter(e.target.value)}
-                placeholder="جستجوی نام..."
+                placeholder="جستجوی نام یا کد..."
                 className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg pr-8 pl-2.5 py-2 text-xs focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
               />
             </div>
@@ -218,15 +246,15 @@ export const CustomersPlugin: React.FC<GlobalPluginComponentProps> = ({
               htmlFor="cust-filter-start"
               className="block text-[11px] font-semibold text-[#18181B] mb-1"
             >
-              از تاریخ
+              از تاریخ (شمسی)
             </label>
-            <input
+            <ShamsiDatePicker
               id="cust-filter-start"
-              type="date"
-              dir="ltr"
               value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-              className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-2.5 py-2 text-xs font-latin text-left focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
+              onChange={setStartDate}
+              placeholder="همه تاریخ‌ها"
+              allowClear
+              compact
             />
           </div>
 
@@ -235,15 +263,15 @@ export const CustomersPlugin: React.FC<GlobalPluginComponentProps> = ({
               htmlFor="cust-filter-end"
               className="block text-[11px] font-semibold text-[#18181B] mb-1"
             >
-              تا تاریخ
+              تا تاریخ (شمسی)
             </label>
-            <input
+            <ShamsiDatePicker
               id="cust-filter-end"
-              type="date"
-              dir="ltr"
               value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
-              className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-2.5 py-2 text-xs font-latin text-left focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
+              onChange={setEndDate}
+              placeholder="همه تاریخ‌ها"
+              allowClear
+              compact
             />
           </div>
         </div>
@@ -255,11 +283,21 @@ export const CustomersPlugin: React.FC<GlobalPluginComponentProps> = ({
           <table className="w-full text-right border-collapse">
             <thead>
               <tr className="border-b border-[#E6E4DD] bg-[#F8F7F4] text-xs font-semibold text-[#64645F]">
-                <th className="py-3.5 px-4 whitespace-nowrap">نام خریدار، تلفن و آدرس</th>
-                <th className="py-3.5 px-3 text-center whitespace-nowrap">فاکتور صادره</th>
-                <th className="py-3.5 px-3 text-center whitespace-nowrap">تحویل‌شده</th>
-                <th className="py-3.5 px-3 text-center whitespace-nowrap">عودت‌شده</th>
-                <th className="py-3.5 px-4 whitespace-nowrap">وضعیت بدهکاری / بستانکاری</th>
+                <th className="py-3.5 px-4 whitespace-nowrap">
+                  نام خریدار، کد، تلفن و آدرس
+                </th>
+                <th className="py-3.5 px-3 text-center whitespace-nowrap">
+                  فاکتور صادره
+                </th>
+                <th className="py-3.5 px-3 text-center whitespace-nowrap">
+                  تحویل‌شده
+                </th>
+                <th className="py-3.5 px-3 text-center whitespace-nowrap">
+                  عودت‌شده
+                </th>
+                <th className="py-3.5 px-4 whitespace-nowrap">
+                  وضعیت بدهکاری / بستانکاری
+                </th>
                 <th className="py-3.5 px-4 whitespace-nowrap">سود / زیان کل</th>
                 <th className="py-3.5 px-4 text-left whitespace-nowrap">جزئیات</th>
               </tr>
@@ -268,13 +306,17 @@ export const CustomersPlugin: React.FC<GlobalPluginComponentProps> = ({
               {filteredReports.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-12 text-center text-xs text-[#64645F]">
-                    <Users className="w-8 h-8 text-[#9CA3AF] mx-auto mb-2" aria-hidden="true" />
-                    مشتری‌ای با فیلترهای انتخاب‌شده یافت نشد. مشتریان جدید از بخش «ثبت سفارش» ثبت می‌شوند.
+                    <Users
+                      className="w-8 h-8 text-[#9CA3AF] mx-auto mb-2"
+                      aria-hidden="true"
+                    />
+                    مشتری‌ای با فیلترهای انتخاب‌شده یافت نشد. از دکمه «افزودن خریدار جدید» در بالا یا بخش «ثبت سفارش» اقدام کنید.
                   </td>
                 </tr>
               ) : (
                 filteredReports.map((row) => {
                   const isSelected = selectedCustomerId === row.customerId;
+                  const shortCode = customerMap.get(row.customerId)?.shortCode;
                   return (
                     <tr
                       key={row.customerId}
@@ -283,7 +325,17 @@ export const CustomersPlugin: React.FC<GlobalPluginComponentProps> = ({
                       }`}
                     >
                       <td className="py-3.5 px-4">
-                        <div className="font-bold text-[#18181B]">{row.name}</div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-[#18181B]">{row.name}</span>
+                          {shortCode && (
+                            <span
+                              dir="ltr"
+                              className="font-latin text-[11px] font-bold px-1.5 py-0.5 rounded bg-[#EFF6FF] text-[#1D4ED8]"
+                            >
+                              {shortCode}
+                            </span>
+                          )}
+                        </div>
                         <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#64645F] mt-0.5">
                           <span className="inline-flex items-center gap-1">
                             <Phone className="w-3 h-3" aria-hidden="true" />
@@ -324,7 +376,9 @@ export const CustomersPlugin: React.FC<GlobalPluginComponentProps> = ({
                       <td className="py-3.5 px-4 whitespace-nowrap tabular-nums text-xs font-bold">
                         <span
                           className={`inline-flex items-baseline gap-1 ${
-                            row.totalNetProfit >= 0 ? 'text-[#047857]' : 'text-[#DC2626]'
+                            row.totalNetProfit >= 0
+                              ? 'text-[#047857]'
+                              : 'text-[#DC2626]'
                           }`}
                         >
                           <span dir="ltr" className="inline-block">
@@ -364,9 +418,19 @@ export const CustomersPlugin: React.FC<GlobalPluginComponentProps> = ({
         <section className="bg-white border-2 border-[#1D4ED8]/25 rounded-xl overflow-hidden shadow-xs space-y-5 p-5 sm:p-6">
           <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-[#E6E4DD]">
             <div>
-              <h2 className="text-base font-bold text-[#18181B]">
-                پرونده و تاریخچه خرید و عودت: {selectedCustomer.name}
-              </h2>
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-bold text-[#18181B]">
+                  پرونده و تاریخچه خرید و عودت: {selectedCustomer.name}
+                </h2>
+                {customerMap.get(selectedCustomer.customerId)?.shortCode && (
+                  <span
+                    dir="ltr"
+                    className="font-latin text-xs font-bold px-2 py-0.5 rounded bg-[#EFF6FF] text-[#1D4ED8]"
+                  >
+                    {customerMap.get(selectedCustomer.customerId)?.shortCode}
+                  </span>
+                )}
+              </div>
               <div className="flex flex-wrap items-center gap-4 text-xs text-[#64645F] mt-1">
                 <span className="inline-flex items-center gap-1">
                   <Phone className="w-3.5 h-3.5 text-[#1D4ED8]" aria-hidden="true" />
@@ -472,7 +536,8 @@ export const CustomersPlugin: React.FC<GlobalPluginComponentProps> = ({
                             تحویل واقعی:{' '}
                             {inv.actualDeliveryDate ? (
                               <strong dir="ltr" className="font-latin">
-                                {inv.actualDeliveryDate} {inv.actualDeliveryTime || ''}
+                                {formatShamsiDisplay(inv.actualDeliveryDate)}{' '}
+                                {inv.actualDeliveryTime || ''}
                               </strong>
                             ) : (
                               'در انتظار تحویل'
@@ -534,7 +599,9 @@ export const CustomersPlugin: React.FC<GlobalPluginComponentProps> = ({
               <div className="space-y-2.5 pt-2">
                 <h3 className="text-xs font-bold text-[#DC2626] inline-flex items-center gap-1.5">
                   <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>تاریخچه عودت از خریدار ({formatNumber(selectedCustomer.returns.length)})</span>
+                  <span>
+                    تاریخچه عودت از خریدار ({formatNumber(selectedCustomer.returns.length)})
+                  </span>
                 </h3>
                 <div className="space-y-2">
                   {selectedCustomer.returns.map((ret) => (
@@ -547,17 +614,35 @@ export const CustomersPlugin: React.FC<GlobalPluginComponentProps> = ({
                           {ret.documentNumber}
                         </span>
                         <span className="text-[#64645F]">
-                          مرجع: <span dir="ltr" className="font-latin">{ret.originalInvoiceNumber}</span>
+                          تاریخ:{' '}
+                          <span dir="ltr" className="font-latin">
+                            {formatShamsiDisplay(ret.date)}
+                          </span>
+                        </span>
+                        <span className="text-[#64645F]">
+                          مرجع:{' '}
+                          <span dir="ltr" className="font-latin">
+                            {ret.originalInvoiceNumber}
+                          </span>
                         </span>
                         <span className="text-[#B45309]">دلیل: {ret.reason}</span>
                       </div>
-                      <div className="flex flex-wrap gap-3 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-3 text-[11px]">
                         {ret.items.map((ri) => (
                           <span key={ri.id}>
-                            <strong dir="ltr">{ri.productName}</strong> ({formatNumber(ri.quantity)}{' '}
-                            {ri.unit}) — {ri.confirmed ? 'تایید شده' : 'در انتظار تایید'}
+                            <strong dir="ltr">{ri.productName}</strong> (
+                            {formatNumber(ri.quantity)} {ri.unit}) —{' '}
+                            {ri.confirmed ? 'ثبت در انبار' : 'در انتظار تایید'}
                           </span>
                         ))}
+                        <button
+                          type="button"
+                          onClick={() => onOpenPrint({ type: 'RETURN', returnDoc: ret })}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#18181B] bg-white border border-[#E6E4DD] hover:border-[#1D4ED8] hover:text-[#1D4ED8] rounded-md"
+                        >
+                          <Printer className="w-3 h-3" aria-hidden="true" />
+                          <span>چاپ سند عودت A4</span>
+                        </button>
                       </div>
                     </div>
                   ))}

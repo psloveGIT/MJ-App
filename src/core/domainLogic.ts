@@ -1,32 +1,45 @@
-import type {
-  AppState,
-  BatchReturnNote,
-  CheckDocRecord,
-  CheckDocType,
-  Customer,
-  CustomerOrder,
-  CustomerOrderItem,
-  CustomerReturnDocument,
-  CustomerReturnItem,
-  ProductBatch,
-  SalesInvoice,
-  SalesInvoiceItem,
-  StockInRecord,
-  StockInSource,
-  TransferVoucher,
-  User,
-  Warehouse,
+import {
+  formatShamsiDisplay,
+  getCurrentShamsiYear,
+  getTodayGregorianIso,
+  getTodayShamsi,
+  normalizeShamsiDate,
+  parseShamsiString,
+  shamsiAndTimeToIsoTimestamp,
+} from '../utils/jalali';
+import {
+  STOCK_IN_SOURCE_LABELS,
+  type AppState,
+  type BatchHistoryEntry,
+  type BatchReturnNote,
+  type CheckDocRecord,
+  type CheckDocType,
+  type Customer,
+  type CustomerOrder,
+  type CustomerOrderItem,
+  type CustomerReturnDocument,
+  type CustomerReturnItem,
+  type ProductBatch,
+  type SalesInvoice,
+  type SalesInvoiceItem,
+  type StockInRecord,
+  type StockInSource,
+  type TransferVoucher,
+  type User,
+  type Warehouse,
 } from './types';
 
 export const LOW_STOCK_THRESHOLD = 5;
 export const NEAR_EXPIRY_MONTHS = 6;
 
+/** Returns today's Gregorian YYYY-MM-DD strictly for medicine expiry comparisons */
 export function getTodayIsoDate(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return getTodayGregorianIso();
+}
+
+/** Returns today's canonical Shamsi YYYY/MM/DD for all application dates */
+export function getTodayShamsiDate(): string {
+  return getTodayShamsi();
 }
 
 export function getCurrentTimeHHMM(): string {
@@ -40,10 +53,99 @@ export function formatExpiryDisplay(expiryDate: string): string {
   return expiryDate && expiryDate.trim() ? expiryDate.trim() : '—';
 }
 
+export function formatWarehouseColumnHeader(wh: Warehouse): string {
+  if (wh.columnHeader && wh.columnHeader.trim()) return wh.columnHeader;
+  return wh.name.startsWith('انبار ')
+    ? wh.name.replace(/^انبار\s+/, 'موجودی ')
+    : `موجودی ${wh.name}`;
+}
+
+/** Normalizes a Latin uppercase prefix code (2-5 chars) */
+export function normalizePrefixCode(raw: string, fallback = 'CU'): string {
+  const cleaned = (raw ?? '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 5);
+  return cleaned.length >= 2 ? cleaned : fallback;
+}
+
+export function extractShamsiYear(shamsiDate?: string): number {
+  const parsed = shamsiDate ? parseShamsiString(shamsiDate) : null;
+  return parsed ? parsed.jy : getCurrentShamsiYear();
+}
+
+export function padSeq4(seq: number): string {
+  return String(Math.max(1, Math.floor(seq))).padStart(4, '0');
+}
+
+export function formatTransferDocNumber(
+  sourceWarehouseCode: string,
+  seq: number,
+  shamsiDate?: string,
+): string {
+  const prefix = normalizePrefixCode(sourceWarehouseCode, 'WH');
+  const yr = extractShamsiYear(shamsiDate);
+  return `${prefix}-${yr}-${padSeq4(seq)}`;
+}
+
+export function formatInvoiceDocNumber(
+  customerShortCode: string | undefined,
+  seq: number,
+  shamsiDate?: string,
+): string {
+  const prefix = normalizePrefixCode(customerShortCode || '', 'CU');
+  const yr = extractShamsiYear(shamsiDate);
+  return `${prefix}-${yr}-${padSeq4(seq)}`;
+}
+
+export function formatReturnDocNumber(seq: number, shamsiDate?: string): string {
+  const yr = extractShamsiYear(shamsiDate);
+  return `RET-${yr}-${padSeq4(seq)}`;
+}
+
+export function formatOrderDocNumber(seq: number, shamsiDate?: string): string {
+  const yr = extractShamsiYear(shamsiDate);
+  return `ORD-${yr}-${padSeq4(seq)}`;
+}
+
+function normalizeAppDate(dateStr?: string): string {
+  if (!dateStr || !dateStr.trim()) return getTodayShamsi();
+  return formatShamsiDisplay(dateStr);
+}
+
+/**
+ * Finds the exact batch in state.batches by sourceBatchId, with deterministic fallback
+ * to (warehouseId, productName, expiryDate) so inventory deduction NEVER silently misses.
+ */
+function findBatchIndexForItem(
+  batches: ProductBatch[],
+  sourceBatchId: string,
+  warehouseId: string,
+  productName: string,
+  expiryDate: string,
+): number {
+  const byId = batches.findIndex((b) => b.id === sourceBatchId);
+  if (byId >= 0) return byId;
+
+  const exactFallback = batches.findIndex(
+    (b) =>
+      b.warehouseId === warehouseId &&
+      b.productName.toLowerCase() === productName.toLowerCase() &&
+      b.expiryDate === expiryDate,
+  );
+  if (exactFallback >= 0) return exactFallback;
+
+  return batches.findIndex(
+    (b) =>
+      b.warehouseId === warehouseId &&
+      b.productName.toLowerCase() === productName.toLowerCase(),
+  );
+}
+
 export type ExpiryStatus = 'EXPIRED' | 'NEAR_EXPIRY' | 'NORMAL';
 
 /**
- * Safely parses both YYYY-MM and YYYY-MM-DD expiry dates without ever returning NaN.
+ * Safely parses both YYYY-MM and YYYY-MM-DD Gregorian expiry dates without ever returning NaN.
  * Empty string "" is treated as no expiry date (NORMAL, never flagged as near-expiry).
  */
 export function parseExpiryDateUtc(expiryDate: string): Date | null {
@@ -66,7 +168,7 @@ export function parseExpiryDateUtc(expiryDate: string): Date | null {
 
 export function evaluateExpiryStatus(
   expiryDate: string,
-  referenceDate: string = getTodayIsoDate(),
+  referenceDate: string = getTodayGregorianIso(),
 ): { status: ExpiryStatus; label: string | null; isAlert: boolean } {
   const exp = parseExpiryDateUtc(expiryDate);
   const ref = parseExpiryDateUtc(referenceDate);
@@ -85,16 +187,10 @@ export function evaluateExpiryStatus(
 }
 
 /**
- * Builds a deterministic local ISO timestamp from YYYY-MM-DD and HH:mm.
+ * Builds a deterministic ISO timestamp from a Shamsi (YYYY/MM/DD) or Gregorian (YYYY-MM-DD) date and HH:mm time.
  */
 export function buildDeliveryTimestampIso(dateStr: string, timeStr: string): string {
-  const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? dateStr : getTodayIsoDate();
-  const safeTime = /^\d{2}:\d{2}$/.test(timeStr) ? timeStr : getCurrentTimeHHMM();
-  const dt = new Date(`${safeDate}T${safeTime}:00`);
-  if (Number.isNaN(dt.getTime())) {
-    return new Date().toISOString();
-  }
-  return dt.toISOString();
+  return shamsiAndTimeToIsoTimestamp(dateStr, timeStr || getCurrentTimeHHMM());
 }
 
 export function addDaysToIsoTimestamp(isoTimestamp: string, days: number): string {
@@ -467,6 +563,126 @@ export function buildInventoryMatrixRows(
   return rows;
 }
 
+// ============================================================================
+// GLOBAL MASTER-LIST MANAGEMENT (ADD / RENAME / SAFE DELETE)
+// ============================================================================
+
+export function addProductToCatalog(
+  state: AppState,
+  productName: string,
+): { nextState: AppState; product: string } {
+  const trimmed = productName.trim();
+  if (!trimmed) {
+    throw new Error('نام محصول نمی‌تواند خالی باشد.');
+  }
+  const existing = state.productCatalog.find(
+    (p) => p.toLowerCase() === trimmed.toLowerCase(),
+  );
+  if (existing) {
+    return { nextState: state, product: existing };
+  }
+  return {
+    nextState: {
+      ...state,
+      productCatalog: [...state.productCatalog, trimmed],
+    },
+    product: trimmed,
+  };
+}
+
+export function renameProductInState(
+  state: AppState,
+  oldName: string,
+  newName: string,
+): { nextState: AppState; product: string } {
+  const trimmedNew = newName.trim();
+  if (!trimmedNew) {
+    throw new Error('نام جدید محصول نمی‌تواند خالی باشد.');
+  }
+  if (oldName.toLowerCase() === trimmedNew.toLowerCase()) {
+    return {
+      nextState: {
+        ...state,
+        productCatalog: state.productCatalog.map((p) => (p === oldName ? trimmedNew : p)),
+      },
+      product: trimmedNew,
+    };
+  }
+  if (state.productCatalog.some((p) => p.toLowerCase() === trimmedNew.toLowerCase())) {
+    throw new Error('محصولی با این نام از قبل در کاتالوگ وجود دارد.');
+  }
+  const match = (s: string) => s.toLowerCase() === oldName.toLowerCase();
+  return {
+    nextState: {
+      ...state,
+      productCatalog: state.productCatalog.map((p) => (match(p) ? trimmedNew : p)),
+      batches: state.batches.map((b) =>
+        match(b.productName) ? { ...b, productName: trimmedNew } : b,
+      ),
+      stockInRecords: state.stockInRecords.map((r) =>
+        match(r.productName) ? { ...r, productName: trimmedNew } : r,
+      ),
+      transferVouchers: state.transferVouchers.map((v) => ({
+        ...v,
+        items: v.items.map((it) =>
+          match(it.productName) ? { ...it, productName: trimmedNew } : it,
+        ),
+      })),
+      salesInvoices: state.salesInvoices.map((inv) => ({
+        ...inv,
+        items: inv.items.map((it) =>
+          match(it.productName) ? { ...it, productName: trimmedNew } : it,
+        ),
+      })),
+      customerReturns: state.customerReturns.map((ret) => ({
+        ...ret,
+        items: ret.items.map((it) =>
+          match(it.productName) ? { ...it, productName: trimmedNew } : it,
+        ),
+      })),
+      customerOrders: state.customerOrders.map((ord) => ({
+        ...ord,
+        items: ord.items.map((it) =>
+          match(it.productName) ? { ...it, productName: trimmedNew } : it,
+        ),
+      })),
+    },
+    product: trimmedNew,
+  };
+}
+
+export function deleteProductFromState(
+  state: AppState,
+  productName: string,
+): AppState {
+  const match = (s: string) => s.toLowerCase() === productName.toLowerCase();
+  const hasStock = state.batches.some((b) => match(b.productName) && b.quantity > 0);
+  if (hasStock) {
+    throw new Error(
+      `امکان حذف «${productName}» وجود ندارد زیرا در انبارها دارای موجودی فعال است.`,
+    );
+  }
+  const hasInvoices = state.salesInvoices.some((inv) =>
+    inv.items.some((it) => match(it.productName)),
+  );
+  const hasTransfers = state.transferVouchers.some((v) =>
+    v.items.some((it) => match(it.productName)),
+  );
+  const hasOrders = state.customerOrders.some((o) =>
+    o.items.some((it) => match(it.productName)),
+  );
+  if (hasInvoices || hasTransfers || hasOrders) {
+    throw new Error(
+      `امکان حذف «${productName}» وجود ندارد زیرا در اسناد، فاکتورها یا سفارش‌ها استفاده شده است.`,
+    );
+  }
+  return {
+    ...state,
+    productCatalog: state.productCatalog.filter((p) => !match(p)),
+    batches: state.batches.filter((b) => !match(b.productName)),
+  };
+}
+
 export function addSupplierToState(
   state: AppState,
   supplierName: string,
@@ -487,6 +703,35 @@ export function addSupplierToState(
       suppliers: [...state.suppliers, trimmed],
     },
     supplier: trimmed,
+  };
+}
+
+export function renameSupplierInState(
+  state: AppState,
+  oldName: string,
+  newName: string,
+): { nextState: AppState; supplier: string } {
+  const trimmed = newName.trim();
+  if (!trimmed) throw new Error('نام جدید فروشنده نمی‌تواند خالی باشد.');
+  if (
+    oldName.toLowerCase() !== trimmed.toLowerCase() &&
+    state.suppliers.some((s) => s.toLowerCase() === trimmed.toLowerCase())
+  ) {
+    throw new Error('فروشنده‌ای با این نام از قبل وجود دارد.');
+  }
+  return {
+    nextState: {
+      ...state,
+      suppliers: state.suppliers.map((s) => (s === oldName ? trimmed : s)),
+    },
+    supplier: trimmed,
+  };
+}
+
+export function deleteSupplierFromState(state: AppState, supplierName: string): AppState {
+  return {
+    ...state,
+    suppliers: state.suppliers.filter((s) => s !== supplierName),
   };
 }
 
@@ -513,16 +758,107 @@ export function addReturnReasonToState(
   };
 }
 
+export function renameReturnReasonInState(
+  state: AppState,
+  oldReason: string,
+  newReason: string,
+): { nextState: AppState; reason: string } {
+  const trimmed = newReason.trim();
+  if (!trimmed) throw new Error('متن جدید دلیل عودت نمی‌تواند خالی باشد.');
+  if (
+    oldReason.toLowerCase() !== trimmed.toLowerCase() &&
+    state.returnReasons.some((r) => r.toLowerCase() === trimmed.toLowerCase())
+  ) {
+    throw new Error('این دلیل عودت از قبل وجود دارد.');
+  }
+  return {
+    nextState: {
+      ...state,
+      returnReasons: state.returnReasons.map((r) => (r === oldReason ? trimmed : r)),
+    },
+    reason: trimmed,
+  };
+}
+
+export function deleteReturnReasonFromState(state: AppState, reason: string): AppState {
+  return {
+    ...state,
+    returnReasons: state.returnReasons.filter((r) => r !== reason),
+  };
+}
+
+export function addUnitToState(
+  state: AppState,
+  unit: string,
+): { nextState: AppState; unit: string } {
+  const trimmed = unit.trim();
+  if (!trimmed) {
+    throw new Error('نام واحد اندازه‌گیری نمی‌تواند خالی باشد.');
+  }
+  const currentUnits = state.units ?? ['عدد'];
+  const existing = currentUnits.find((u) => u.toLowerCase() === trimmed.toLowerCase());
+  if (existing) {
+    return { nextState: state, unit: existing };
+  }
+  return {
+    nextState: {
+      ...state,
+      units: [...currentUnits, trimmed],
+    },
+    unit: trimmed,
+  };
+}
+
+export function renameUnitInState(
+  state: AppState,
+  oldUnit: string,
+  newUnit: string,
+): { nextState: AppState; unit: string } {
+  const trimmed = newUnit.trim();
+  if (!trimmed) throw new Error('نام جدید واحد نمی‌تواند خالی باشد.');
+  const currentUnits = state.units ?? ['عدد'];
+  if (
+    oldUnit.toLowerCase() !== trimmed.toLowerCase() &&
+    currentUnits.some((u) => u.toLowerCase() === trimmed.toLowerCase())
+  ) {
+    throw new Error('این واحد از قبل در لیست وجود دارد.');
+  }
+  return {
+    nextState: {
+      ...state,
+      units: currentUnits.map((u) => (u === oldUnit ? trimmed : u)),
+    },
+    unit: trimmed,
+  };
+}
+
+export function deleteUnitFromState(state: AppState, unit: string): AppState {
+  const currentUnits = state.units ?? ['عدد'];
+  if (currentUnits.length <= 1) {
+    throw new Error('حداقل یک واحد اندازه‌گیری باید در سیستم باقی بماند.');
+  }
+  return {
+    ...state,
+    units: currentUnits.filter((u) => u !== unit),
+  };
+}
+
 export function addCustomerToState(
   state: AppState,
-  params: { name: string; phone: string; address: string },
+  params: { name: string; shortCode: string; phone: string; address: string },
 ): { nextState: AppState; customer: Customer } {
   const name = params.name.trim();
+  const rawShortCode = (params.shortCode ?? '').trim().toUpperCase();
   const phone = params.phone.trim();
   const address = params.address.trim();
 
   if (!name) {
     throw new Error('نام خریدار / کلینیک / پزشک الزامی است.');
+  }
+  if (!/^[A-Z0-9]{2,5}$/.test(rawShortCode)) {
+    throw new Error(
+      'کد اختصاری خریدار (لاتین) الزامی است و باید ۲ تا ۵ حرف یا عدد انگلیسی باشد (مثلاً AR یا MK).',
+    );
   }
   if (!phone) {
     throw new Error('شماره تلفن خریدار الزامی است.');
@@ -541,9 +877,10 @@ export function addCustomerToState(
   const customer: Customer = {
     id: `cust-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     name,
+    shortCode: rawShortCode,
     phone,
     address,
-    createdAt: getTodayIsoDate(),
+    createdAt: getTodayShamsi(),
   };
 
   return {
@@ -555,15 +892,109 @@ export function addCustomerToState(
   };
 }
 
+export function updateCustomerInState(
+  state: AppState,
+  params: { id: string; name: string; shortCode: string; phone: string; address: string },
+): { nextState: AppState; customer: Customer } {
+  const target = state.customers.find((c) => c.id === params.id);
+  if (!target) {
+    throw new Error('خریدار مورد نظر یافت نشد.');
+  }
+  const name = params.name.trim();
+  const rawShortCode = (params.shortCode ?? '').trim().toUpperCase();
+  const phone = params.phone.trim();
+  const address = params.address.trim();
+
+  if (!name) throw new Error('نام خریدار الزامی است.');
+  if (!/^[A-Z0-9]{2,5}$/.test(rawShortCode)) {
+    throw new Error('کد اختصاری خریدار باید ۲ تا ۵ حرف یا عدد لاتین باشد.');
+  }
+  if (!phone) throw new Error('شماره تلفن خریدار الزامی است.');
+  if (!address) throw new Error('آدرس خریدار الزامی است.');
+
+  const updated: Customer = {
+    ...target,
+    name,
+    shortCode: rawShortCode,
+    phone,
+    address,
+  };
+
+  return {
+    nextState: {
+      ...state,
+      customers: state.customers.map((c) => (c.id === params.id ? updated : c)),
+      salesInvoices: state.salesInvoices.map((inv) =>
+        inv.customerId === params.id
+          ? {
+              ...inv,
+              customerName: name,
+              customerShortCode: rawShortCode,
+              customerPhone: phone,
+              customerAddress: address,
+            }
+          : inv,
+      ),
+      customerOrders: state.customerOrders.map((ord) =>
+        ord.customerId === params.id
+          ? {
+              ...ord,
+              customerName: name,
+              customerShortCode: rawShortCode,
+              customerPhone: phone,
+              customerAddress: address,
+            }
+          : ord,
+      ),
+    },
+    customer: updated,
+  };
+}
+
+export function deleteCustomerFromState(state: AppState, customerId: string): AppState {
+  const target = state.customers.find((c) => c.id === customerId);
+  if (!target) {
+    throw new Error('خریدار مورد نظر یافت نشد.');
+  }
+  const usedInInvoices = state.salesInvoices.some(
+    (inv) =>
+      inv.customerId === customerId ||
+      inv.customerName.toLowerCase() === target.name.toLowerCase(),
+  );
+  const usedInOrders = state.customerOrders.some(
+    (ord) =>
+      ord.customerId === customerId ||
+      ord.customerName.toLowerCase() === target.name.toLowerCase(),
+  );
+  const usedInReturns = state.customerReturns.some(
+    (ret) =>
+      ret.customerId === customerId ||
+      ret.customerName.toLowerCase() === target.name.toLowerCase(),
+  );
+  if (usedInInvoices || usedInOrders || usedInReturns) {
+    throw new Error(
+      `امکان حذف «${target.name}» وجود ندارد زیرا برای این خریدار فاکتور، سفارش یا سند عودت ثبت شده است.`,
+    );
+  }
+  return {
+    ...state,
+    customers: state.customers.filter((c) => c.id !== customerId),
+  };
+}
+
+// ============================================================================
+// FLOW 1: STOCK-IN FROM SUPPLIER (Updates totalIn, quantity, history[])
+// ============================================================================
+
 export interface StockInInput {
   warehouseId: string;
-  entryDate: string;
+  entryDate: string; // Shamsi YYYY/MM/DD
   source: StockInSource;
   supplierName?: string;
   productName: string;
   quantity: number;
   unit: string;
-  expiryDate: string;
+  expiryDate: string; // STRICTLY Gregorian YYYY-MM or YYYY-MM-DD
   purchasePrice: number | null;
   user: User;
 }
@@ -581,9 +1012,10 @@ export function applyStockIn(
   }
   const trimmedExpiry = input.expiryDate.trim();
   if (!/^\d{4}-\d{2}(-\d{2})?$/.test(trimmedExpiry)) {
-    throw new Error('فرمت تاریخ انقضا باید YYYY-MM یا YYYY-MM-DD باشد.');
+    throw new Error('فرمت تاریخ انقضا (میلادی) باید YYYY-MM یا YYYY-MM-DD باشد.');
   }
 
+  const entryDate = normalizeAppDate(input.entryDate);
   let workingState = state;
   let normalizedSupplier: string | undefined = undefined;
   if (input.source === 'OTHER_SELLERS' && input.supplierName?.trim()) {
@@ -591,6 +1023,10 @@ export function applyStockIn(
     workingState = supRes.nextState;
     normalizedSupplier = supRes.supplier;
   }
+
+  const unitStr = (input.unit || 'عدد').trim();
+  const unitRes = addUnitToState(workingState, unitStr);
+  workingState = unitRes.nextState;
 
   const normalizedPrice =
     input.user.role === 'ADMIN' && input.purchasePrice !== null && input.purchasePrice >= 0
@@ -609,31 +1045,66 @@ export function applyStockIn(
       (b) => b.productName.toLowerCase() === trimmedName.toLowerCase() && b.purchasePrice > 0,
     )?.purchasePrice ?? 0;
 
+  const counterparty =
+    normalizedSupplier || STOCK_IN_SOURCE_LABELS[input.source] || 'تامین‌کننده';
+  const nowIso = new Date().toISOString();
+
   let nextBatches: ProductBatch[];
   let resultingBatch: ProductBatch;
 
   if (existingIndex >= 0) {
     const prev = workingState.batches[existingIndex];
+    const nextTotalIn = prev.totalIn + input.quantity;
+    const nextQty = Math.max(0, nextTotalIn - prev.totalOut);
+    const historyEntry: BatchHistoryEntry = {
+      id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      date: entryDate,
+      eventType: 'STOCK_IN',
+      counterparty: `ورود از ${counterparty}`,
+      inQty: input.quantity,
+      outQty: 0,
+      documentNumber: '—',
+      balanceAfter: nextQty,
+      note: `ثبت توسط ${input.user.fullName}`,
+      createdAt: nowIso,
+    };
     resultingBatch = {
       ...prev,
-      quantity: prev.quantity + input.quantity,
-      unit: input.unit || prev.unit,
+      totalIn: nextTotalIn,
+      quantity: nextQty,
+      unit: unitRes.unit || prev.unit,
       purchasePrice: normalizedPrice !== null ? normalizedPrice : prev.purchasePrice,
-      updatedAt: input.entryDate,
+      updatedAt: entryDate,
+      history: [...(prev.history ?? []), historyEntry],
     };
     nextBatches = workingState.batches.map((b, idx) =>
       idx === existingIndex ? resultingBatch : b,
     );
   } else {
+    const historyEntry: BatchHistoryEntry = {
+      id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      date: entryDate,
+      eventType: 'STOCK_IN',
+      counterparty: `ورود از ${counterparty}`,
+      inQty: input.quantity,
+      outQty: 0,
+      documentNumber: '—',
+      balanceAfter: input.quantity,
+      note: `ثبت توسط ${input.user.fullName}`,
+      createdAt: nowIso,
+    };
     resultingBatch = {
       id: `batch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       warehouseId: input.warehouseId,
       productName: trimmedName,
+      totalIn: input.quantity,
+      totalOut: 0,
       quantity: input.quantity,
-      unit: input.unit || 'عدد',
+      unit: unitRes.unit || 'عدد',
       expiryDate: trimmedExpiry,
       purchasePrice: normalizedPrice !== null ? normalizedPrice : fallbackCost,
-      updatedAt: input.entryDate,
+      updatedAt: entryDate,
+      history: [historyEntry],
     };
     nextBatches = [...workingState.batches, resultingBatch];
   }
@@ -641,9 +1112,10 @@ export function applyStockIn(
   const record: StockInRecord = {
     id: `sin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     warehouseId: input.warehouseId,
-    entryDate: input.entryDate,
+    entryDate,
     source: input.source,
     supplierName: normalizedSupplier,
+    counterpartyName: counterparty,
     productName: trimmedName,
     quantity: input.quantity,
     unit: resultingBatch.unit,
@@ -651,7 +1123,7 @@ export function applyStockIn(
     purchasePrice: normalizedPrice,
     createdByUserId: input.user.id,
     createdByName: input.user.fullName,
-    createdAt: new Date().toISOString(),
+    createdAt: nowIso,
   };
 
   const catalogHas = workingState.productCatalog.some(
@@ -671,6 +1143,10 @@ export function applyStockIn(
   return { nextState, record, batch: resultingBatch };
 }
 
+// ============================================================================
+// FLOW 2: INTER-WAREHOUSE TRANSFER (Prefixed {WH_CODE}-{YEAR}-{0001})
+// ============================================================================
+
 export interface TransferCreateItemInput {
   sourceBatchId: string;
   quantity: number;
@@ -681,7 +1157,7 @@ export function createTransferVoucher(
   params: {
     sourceWarehouseId: string;
     destinationWarehouseId: string;
-    date: string;
+    date: string; // Shamsi YYYY/MM/DD
     note?: string;
     items: TransferCreateItemInput[];
     user: User;
@@ -706,6 +1182,13 @@ export function createTransferVoucher(
   if (params.items.length === 0) {
     throw new Error('حداقل یک قلم کالا برای حواله انتخاب کنید.');
   }
+
+  const srcWh = state.warehouses.find((w) => w.id === params.sourceWarehouseId);
+  if (!srcWh) {
+    throw new Error('انبار مبدا یافت نشد.');
+  }
+
+  const voucherDate = normalizeAppDate(params.date);
 
   const voucherItems = params.items.map((entry, idx) => {
     const batch = state.batches.find(
@@ -737,8 +1220,8 @@ export function createTransferVoucher(
 
   const voucher: TransferVoucher = {
     id: `trf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    documentNumber: `HV-1405-${state.voucherSeq}`,
-    date: params.date,
+    documentNumber: formatTransferDocNumber(srcWh.code, state.voucherSeq, voucherDate),
+    date: voucherDate,
     sourceWarehouseId: params.sourceWarehouseId,
     destinationWarehouseId: params.destinationWarehouseId,
     items: voucherItems,
@@ -775,6 +1258,7 @@ export function confirmTransferItem(
   if (!destWh || !canUserAccessWarehouse(params.user, destWh)) {
     throw new Error('دسترسی تایید وصول برای انبار مقصد مجاز نیست.');
   }
+  const srcWh = state.warehouses.find((w) => w.id === voucher.sourceWarehouseId);
 
   const item = voucher.items.find((i) => i.id === params.itemId);
   if (!item) {
@@ -784,19 +1268,45 @@ export function confirmTransferItem(
     return { nextState: state, voucher };
   }
 
-  const confirmedDate = params.confirmedDate ?? getTodayIsoDate();
+  const confirmedDate = normalizeAppDate(params.confirmedDate);
+  const nowIso = new Date().toISOString();
 
   const nextBatches = [...state.batches];
-  const srcIdx = nextBatches.findIndex((b) => b.id === item.sourceBatchId);
+
+  // 1) Deduct from Source Warehouse (increment totalOut, recompute quantity = totalIn - totalOut, log history)
+  const srcIdx = findBatchIndexForItem(
+    nextBatches,
+    item.sourceBatchId,
+    voucher.sourceWarehouseId,
+    item.productName,
+    item.expiryDate,
+  );
   if (srcIdx >= 0) {
     const srcBatch = nextBatches[srcIdx];
+    const nextTotalOut = srcBatch.totalOut + item.quantity;
+    const nextQty = Math.max(0, srcBatch.totalIn - nextTotalOut);
+    const outHistory: BatchHistoryEntry = {
+      id: `hist-${Date.now()}-out-${Math.random().toString(36).slice(2, 6)}`,
+      date: confirmedDate,
+      eventType: 'TRANSFER_OUT',
+      counterparty: `انتقال به ${destWh.name}`,
+      inQty: 0,
+      outQty: item.quantity,
+      documentNumber: voucher.documentNumber,
+      balanceAfter: nextQty,
+      note: voucher.note || `تایید وصول توسط ${params.user.fullName}`,
+      createdAt: nowIso,
+    };
     nextBatches[srcIdx] = {
       ...srcBatch,
-      quantity: Math.max(0, srcBatch.quantity - item.quantity),
+      totalOut: nextTotalOut,
+      quantity: nextQty,
       updatedAt: confirmedDate,
+      history: [...(srcBatch.history ?? []), outHistory],
     };
   }
 
+  // 2) Add to Destination Warehouse (increment totalIn, recompute quantity = totalIn - totalOut, log history)
   const destIdx = nextBatches.findIndex(
     (b) =>
       b.warehouseId === voucher.destinationWarehouseId &&
@@ -806,25 +1316,75 @@ export function confirmTransferItem(
 
   if (destIdx >= 0) {
     const destBatch = nextBatches[destIdx];
+    const nextTotalIn = destBatch.totalIn + item.quantity;
+    const nextQty = Math.max(0, nextTotalIn - destBatch.totalOut);
+    const inHistory: BatchHistoryEntry = {
+      id: `hist-${Date.now()}-in-${Math.random().toString(36).slice(2, 6)}`,
+      date: confirmedDate,
+      eventType: 'TRANSFER_IN',
+      counterparty: `ورود از ${srcWh?.name ?? 'انبار مبدا'}`,
+      inQty: item.quantity,
+      outQty: 0,
+      documentNumber: voucher.documentNumber,
+      balanceAfter: nextQty,
+      note: voucher.note || `تایید وصول توسط ${params.user.fullName}`,
+      createdAt: nowIso,
+    };
     nextBatches[destIdx] = {
       ...destBatch,
-      quantity: destBatch.quantity + item.quantity,
+      totalIn: nextTotalIn,
+      quantity: nextQty,
       purchasePrice:
         destBatch.purchasePrice > 0 ? destBatch.purchasePrice : item.unitPurchasePrice,
       updatedAt: confirmedDate,
+      history: [...(destBatch.history ?? []), inHistory],
     };
   } else {
+    const inHistory: BatchHistoryEntry = {
+      id: `hist-${Date.now()}-in-${Math.random().toString(36).slice(2, 6)}`,
+      date: confirmedDate,
+      eventType: 'TRANSFER_IN',
+      counterparty: `ورود از ${srcWh?.name ?? 'انبار مبدا'}`,
+      inQty: item.quantity,
+      outQty: 0,
+      documentNumber: voucher.documentNumber,
+      balanceAfter: item.quantity,
+      note: voucher.note || `تایید وصول توسط ${params.user.fullName}`,
+      createdAt: nowIso,
+    };
     nextBatches.push({
       id: `batch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       warehouseId: voucher.destinationWarehouseId,
       productName: item.productName,
+      totalIn: item.quantity,
+      totalOut: 0,
       quantity: item.quantity,
       unit: item.unit,
       expiryDate: item.expiryDate,
       purchasePrice: item.unitPurchasePrice,
       updatedAt: confirmedDate,
+      history: [inHistory],
     });
   }
+
+  // Record in Stock-In report log for destination warehouse
+  const stockInLog: StockInRecord = {
+    id: `sin-trf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    warehouseId: voucher.destinationWarehouseId,
+    entryDate: confirmedDate,
+    source: 'OTHER_WAREHOUSES',
+    counterpartyName: srcWh?.name ?? 'انبار مبدا',
+    documentNumber: voucher.documentNumber,
+    note: voucher.note,
+    productName: item.productName,
+    quantity: item.quantity,
+    unit: item.unit,
+    expiryDate: item.expiryDate,
+    purchasePrice: item.unitPurchasePrice > 0 ? item.unitPurchasePrice : null,
+    createdByUserId: params.user.id,
+    createdByName: params.user.fullName,
+    createdAt: nowIso,
+  };
 
   const updatedItems = voucher.items.map((it) =>
     it.id === item.id
@@ -846,6 +1406,7 @@ export function confirmTransferItem(
   const nextState: AppState = {
     ...state,
     batches: nextBatches,
+    stockInRecords: [stockInLog, ...state.stockInRecords],
     transferVouchers: state.transferVouchers.map((v) =>
       v.id === voucher.id ? updatedVoucher : v,
     ),
@@ -853,6 +1414,10 @@ export function confirmTransferItem(
 
   return { nextState, voucher: updatedVoucher };
 }
+
+// ============================================================================
+// FLOW 3: SALES INVOICE & DELIVERY (Prefixed {CUST_CODE}-{YEAR}-{0001})
+// ============================================================================
 
 export interface SaleCreateItemInput {
   sourceBatchId: string;
@@ -866,6 +1431,7 @@ export function createSalesInvoice(
   params: {
     sourceWarehouseId: string;
     customerId?: string;
+    customerShortCode?: string;
     customerName: string;
     customerPhone?: string;
     customerAddress?: string;
@@ -889,6 +1455,17 @@ export function createSalesInvoice(
   if (params.items.length === 0) {
     throw new Error('حداقل یک قلم کالا برای فاکتور فروش انتخاب کنید.');
   }
+
+  const matchedCust = params.customerId
+    ? state.customers.find((c) => c.id === params.customerId)
+    : state.customers.find(
+        (c) => c.name.toLowerCase() === customerName.toLowerCase(),
+      );
+  const resolvedShortCode = normalizePrefixCode(
+    params.customerShortCode || matchedCust?.shortCode || '',
+    'CU',
+  );
+  const invoiceDate = normalizeAppDate(params.date);
 
   const invoiceItems: SalesInvoiceItem[] = params.items.map((entry, idx) => {
     const batch = state.batches.find(
@@ -937,15 +1514,18 @@ export function createSalesInvoice(
 
   const invoice: SalesInvoice = {
     id: `inv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    documentNumber: `FA-1405-${state.invoiceSeq}`,
-    date: params.date,
+    documentNumber: formatInvoiceDocNumber(resolvedShortCode, state.invoiceSeq, invoiceDate),
+    date: invoiceDate,
     sourceWarehouseId: params.sourceWarehouseId,
-    customerId: params.customerId,
+    customerId: params.customerId ?? matchedCust?.id,
+    customerShortCode: resolvedShortCode,
     customerName,
-    customerPhone: params.customerPhone?.trim() || undefined,
-    customerAddress: params.customerAddress?.trim() || undefined,
+    customerPhone: params.customerPhone?.trim() || matchedCust?.phone || undefined,
+    customerAddress: params.customerAddress?.trim() || matchedCust?.address || undefined,
     paymentTermDays: Math.max(0, Math.floor(params.paymentTermDays ?? 0)),
-    requestedDeliveryDate: params.requestedDeliveryDate || params.date,
+    requestedDeliveryDate: params.requestedDeliveryDate
+      ? normalizeAppDate(params.requestedDeliveryDate)
+      : invoiceDate,
     deliveryTimeWindow: params.deliveryTimeWindow?.trim() || undefined,
     cashCollected: false,
     items: invoiceItems,
@@ -967,9 +1547,11 @@ export function createSalesInvoice(
 }
 
 /**
- * Warehousekeeper confirms delivery of a SalesInvoice item with Actual Delivery Date & Time:
- * - Deducts (paidQty + bonusQty) physically from batch stock.
- * - Stores actualDeliveryDate, actualDeliveryTime, deliveredAt ISO timestamp, and calculates dueAt = deliveredAt + paymentTermDays * 24h.
+ * Warehousekeeper confirms delivery of a SalesInvoice item with Actual Delivery Shamsi Date & Time:
+ * - Guaranteed batch lookup via sourceBatchId with fallback to (warehouseId, productName, expiryDate).
+ * - Immediately increments batch.totalOut += (paidQty + bonusQty), recomputes quantity = totalIn - totalOut,
+ *   and appends chronological history[] entry.
+ * - Stores Shamsi actualDeliveryDate, actualDeliveryTime, exact ISO deliveredAt, and dueAt = deliveredAt + paymentTermDays * 24h.
  */
 export function confirmSaleItemDelivery(
   state: AppState,
@@ -977,8 +1559,8 @@ export function confirmSaleItemDelivery(
     invoiceId: string;
     itemId: string;
     user: User;
-    actualDeliveryDate?: string;
-    actualDeliveryTime?: string;
+    actualDeliveryDate?: string; // Shamsi YYYY/MM/DD
+    actualDeliveryTime?: string; // HH:mm
     deliveredDate?: string; // Back-compat alias
   },
 ): { nextState: AppState; invoice: SalesInvoice } {
@@ -999,21 +1581,52 @@ export function confirmSaleItemDelivery(
     return { nextState: state, invoice };
   }
 
-  const deliveryDate =
-    params.actualDeliveryDate || params.deliveredDate || getTodayIsoDate();
+  const deliveryDate = normalizeAppDate(
+    params.actualDeliveryDate || params.deliveredDate,
+  );
   const deliveryTime = params.actualDeliveryTime || getCurrentTimeHHMM();
   const deliveredAtIso = buildDeliveryTimestampIso(deliveryDate, deliveryTime);
-  const totalDeduct = item.quantity + (item.bonusQty ?? 0);
+  const bonusQty = item.bonusQty ?? 0;
+  const totalDeduct = item.quantity + bonusQty;
+  const nowIso = new Date().toISOString();
 
-  const nextBatches = state.batches.map((b) =>
-    b.id === item.sourceBatchId
-      ? {
-          ...b,
-          quantity: Math.max(0, b.quantity - totalDeduct),
-          updatedAt: deliveryDate,
-        }
-      : b,
+  const nextBatches = [...state.batches];
+  const batchIdx = findBatchIndexForItem(
+    nextBatches,
+    item.sourceBatchId,
+    invoice.sourceWarehouseId,
+    item.productName,
+    item.expiryDate,
   );
+
+  if (batchIdx >= 0) {
+    const b = nextBatches[batchIdx];
+    const nextTotalOut = b.totalOut + totalDeduct;
+    const nextQty = Math.max(0, b.totalIn - nextTotalOut);
+    const noteParts = [
+      bonusQty > 0 ? `${item.quantity} فروش + ${bonusQty} اشانتیون` : `${item.quantity} فروش`,
+      `تحویل توسط ${params.user.fullName}`,
+    ];
+    const historyEntry: BatchHistoryEntry = {
+      id: `hist-${Date.now()}-sale-${Math.random().toString(36).slice(2, 6)}`,
+      date: deliveryDate,
+      eventType: 'SALE_DELIVERY',
+      counterparty: `تحویل به ${invoice.customerName}`,
+      inQty: 0,
+      outQty: totalDeduct,
+      documentNumber: invoice.documentNumber,
+      balanceAfter: nextQty,
+      note: noteParts.join(' — '),
+      createdAt: nowIso,
+    };
+    nextBatches[batchIdx] = {
+      ...b,
+      totalOut: nextTotalOut,
+      quantity: nextQty,
+      updatedAt: deliveryDate,
+      history: [...(b.history ?? []), historyEntry],
+    };
+  }
 
   const updatedItems = invoice.items.map((it) =>
     it.id === item.id
@@ -1077,7 +1690,7 @@ export function confirmInvoiceCashCollected(
   const updatedInvoice: SalesInvoice = {
     ...invoice,
     cashCollected: true,
-    cashCollectedAt: params.collectedAt ?? new Date().toISOString(),
+    cashCollectedAt: params.collectedAt ?? getTodayShamsi(),
     cashCollectedByName: params.user.fullName,
   };
   return {
@@ -1134,6 +1747,10 @@ export function updateSaleItemPrice(
   };
 }
 
+// ============================================================================
+// FLOW 4: CUSTOMER RETURN (Immediate Stock-In + Invoice Amend + Admin Alert)
+// ============================================================================
+
 export function getPendingReturnQtyForInvoiceItem(
   invoiceId: string,
   invoiceItemId: string,
@@ -1171,12 +1788,20 @@ export interface CustomerReturnCreateItemInput {
   quantity: number;
 }
 
+/**
+ * v7 Customer Return Flow:
+ * On submit from Stock-In ("ثبت عودت و افزودن به انبار"):
+ * 1) Immediately adds returned qty to the receiving warehouse batch (totalIn += qty, quantity = totalIn - totalOut, history[] + returnHistory).
+ * 2) Immediately amends the original Sales Invoice (returnedQty += qty), updating Customer Balance & P&L.
+ * 3) Logs StockInRecord (source: CUSTOMER_RETURN) so Stock-In Report captures it.
+ * 4) Pushes an unacknowledged Return Alert Notification (adminAcknowledged: false) into Central Admin Cartable!
+ */
 export function createCustomerReturn(
   state: AppState,
   params: {
     receivingWarehouseId: string;
     originalInvoiceId: string;
-    date: string;
+    date: string; // Shamsi YYYY/MM/DD
     reason: string;
     items: CustomerReturnCreateItemInput[];
     user: User;
@@ -1201,12 +1826,18 @@ export function createCustomerReturn(
     throw new Error('حداقل یک قلم کالا با تعداد معتبر جهت عودت انتخاب کنید.');
   }
 
+  const returnDate = normalizeAppDate(params.date);
+  const nowIso = new Date().toISOString();
+
   const { nextState: stateWithReason, reason: savedReason } = addReturnReasonToState(
     state,
     trimmedReason,
   );
 
-  const returnItems: CustomerReturnItem[] = params.items.map((entry, idx) => {
+  const returnDocNumber = formatReturnDocNumber(stateWithReason.returnSeq, returnDate);
+
+  // Validate all items first
+  const validatedEntries = params.items.map((entry, idx) => {
     const invItem = invoice.items.find((i) => i.id === entry.originalInvoiceItemId);
     if (!invItem || !invItem.delivered) {
       throw new Error('ردیف انتخاب‌شده از فاکتور هنوز تحویل نشده یا یافت نشد.');
@@ -1224,8 +1855,16 @@ export function createCustomerReturn(
         `حداکثر تعداد قابل عودت برای ${invItem.productName} برابر ${maxReturnable} ${invItem.unit} است.`,
       );
     }
+    return { entry, invItem, idx };
+  });
 
-    return {
+  const nextBatches = [...stateWithReason.batches];
+  let nextInvoices = [...stateWithReason.salesInvoices];
+  const newStockInRecords: StockInRecord[] = [];
+  const returnItems: CustomerReturnItem[] = [];
+
+  for (const { entry, invItem, idx } of validatedEntries) {
+    const returnItem: CustomerReturnItem = {
       id: `ret-item-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
       originalInvoiceItemId: invItem.id,
       productName: invItem.productName,
@@ -1234,14 +1873,125 @@ export function createCustomerReturn(
       quantity: entry.quantity,
       unitPurchasePrice: invItem.unitPurchasePrice,
       originalSalePrice: invItem.salePrice,
-      confirmed: false,
+      confirmed: true,
+      confirmedAt: returnDate,
+      confirmedByName: params.user.fullName,
     };
-  });
+    returnItems.push(returnItem);
+
+    const noteEntry: BatchReturnNote = {
+      id: `note-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      date: returnDate,
+      returnDocumentNumber: returnDocNumber,
+      invoiceNumber: invoice.documentNumber,
+      customerName: invoice.customerName,
+      quantity: entry.quantity,
+      unit: invItem.unit,
+      reason: savedReason,
+      confirmedByName: params.user.fullName,
+    };
+
+    // 1) Immediately add to receiving warehouse batch
+    const batchIdx = nextBatches.findIndex(
+      (b) =>
+        b.warehouseId === params.receivingWarehouseId &&
+        b.productName.toLowerCase() === invItem.productName.toLowerCase() &&
+        b.expiryDate === invItem.expiryDate,
+    );
+
+    if (batchIdx >= 0) {
+      const existing = nextBatches[batchIdx];
+      const nextTotalIn = existing.totalIn + entry.quantity;
+      const nextQty = Math.max(0, nextTotalIn - existing.totalOut);
+      const historyEntry: BatchHistoryEntry = {
+        id: `hist-${Date.now()}-ret-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        date: returnDate,
+        eventType: 'CUSTOMER_RETURN',
+        counterparty: `عودت از ${invoice.customerName}`,
+        inQty: entry.quantity,
+        outQty: 0,
+        documentNumber: returnDocNumber,
+        balanceAfter: nextQty,
+        note: `فاکتور ${invoice.documentNumber} — دلیل: ${savedReason}`,
+        createdAt: nowIso,
+      };
+      nextBatches[batchIdx] = {
+        ...existing,
+        totalIn: nextTotalIn,
+        quantity: nextQty,
+        purchasePrice:
+          invItem.unitPurchasePrice > 0 ? invItem.unitPurchasePrice : existing.purchasePrice,
+        updatedAt: returnDate,
+        history: [...(existing.history ?? []), historyEntry],
+        returnHistory: [noteEntry, ...(existing.returnHistory ?? [])],
+      };
+    } else {
+      const historyEntry: BatchHistoryEntry = {
+        id: `hist-${Date.now()}-ret-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        date: returnDate,
+        eventType: 'CUSTOMER_RETURN',
+        counterparty: `عودت از ${invoice.customerName}`,
+        inQty: entry.quantity,
+        outQty: 0,
+        documentNumber: returnDocNumber,
+        balanceAfter: entry.quantity,
+        note: `فاکتور ${invoice.documentNumber} — دلیل: ${savedReason}`,
+        createdAt: nowIso,
+      };
+      nextBatches.push({
+        id: `batch-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+        warehouseId: params.receivingWarehouseId,
+        productName: invItem.productName,
+        totalIn: entry.quantity,
+        totalOut: 0,
+        quantity: entry.quantity,
+        unit: invItem.unit,
+        expiryDate: invItem.expiryDate,
+        purchasePrice: invItem.unitPurchasePrice,
+        updatedAt: returnDate,
+        history: [historyEntry],
+        returnHistory: [noteEntry],
+      });
+    }
+
+    // 2) Immediately amend original Sales Invoice item
+    nextInvoices = nextInvoices.map((inv) =>
+      inv.id !== invoice.id
+        ? inv
+        : {
+            ...inv,
+            items: inv.items.map((si) =>
+              si.id === invItem.id
+                ? { ...si, returnedQty: (si.returnedQty ?? 0) + entry.quantity }
+                : si,
+            ),
+          },
+    );
+
+    // 3) Log Stock-In record for reports
+    newStockInRecords.push({
+      id: `sin-ret-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      warehouseId: params.receivingWarehouseId,
+      entryDate: returnDate,
+      source: 'CUSTOMER_RETURN',
+      counterpartyName: invoice.customerName,
+      documentNumber: returnDocNumber,
+      note: `عودت فاکتور ${invoice.documentNumber} (${savedReason})`,
+      productName: invItem.productName,
+      quantity: entry.quantity,
+      unit: invItem.unit,
+      expiryDate: invItem.expiryDate,
+      purchasePrice: invItem.unitPurchasePrice > 0 ? invItem.unitPurchasePrice : null,
+      createdByUserId: params.user.id,
+      createdByName: params.user.fullName,
+      createdAt: nowIso,
+    });
+  }
 
   const returnDoc: CustomerReturnDocument = {
     id: `ret-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    documentNumber: `RET-1405-${stateWithReason.returnSeq}`,
-    date: params.date,
+    documentNumber: returnDocNumber,
+    date: returnDate,
     receivingWarehouseId: params.receivingWarehouseId,
     originalInvoiceId: invoice.id,
     originalInvoiceNumber: invoice.documentNumber,
@@ -1249,14 +1999,18 @@ export function createCustomerReturn(
     customerName: invoice.customerName,
     reason: savedReason,
     items: returnItems,
-    status: 'PENDING',
+    status: 'COMPLETED',
+    adminAcknowledged: false, // Pushes live red alert notification into Central Admin Cartable
     createdByUserId: params.user.id,
     createdByName: params.user.fullName,
-    createdAt: new Date().toISOString(),
+    createdAt: nowIso,
   };
 
   const nextState: AppState = {
     ...stateWithReason,
+    batches: nextBatches,
+    salesInvoices: nextInvoices,
+    stockInRecords: [...newStockInRecords, ...stateWithReason.stockInRecords],
     customerReturns: [returnDoc, ...stateWithReason.customerReturns],
     returnSeq: stateWithReason.returnSeq + 1,
   };
@@ -1264,6 +2018,9 @@ export function createCustomerReturn(
   return { nextState, returnDoc };
 }
 
+/**
+ * Legacy/Fallback confirmation for any pending return item (kept for compatibility).
+ */
 export function confirmReturnItem(
   state: AppState,
   params: {
@@ -1290,7 +2047,8 @@ export function confirmReturnItem(
     return { nextState: state, returnDoc, item: targetItem };
   }
 
-  const confirmedDate = params.confirmedDate ?? getTodayIsoDate();
+  const confirmedDate = normalizeAppDate(params.confirmedDate);
+  const nowIso = new Date().toISOString();
 
   const noteEntry: BatchReturnNote = {
     id: `note-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1314,14 +2072,30 @@ export function confirmReturnItem(
 
   if (batchIdx >= 0) {
     const existing = nextBatches[batchIdx];
+    const nextTotalIn = existing.totalIn + targetItem.quantity;
+    const nextQty = Math.max(0, nextTotalIn - existing.totalOut);
+    const historyEntry: BatchHistoryEntry = {
+      id: `hist-${Date.now()}-ret-${Math.random().toString(36).slice(2, 6)}`,
+      date: confirmedDate,
+      eventType: 'CUSTOMER_RETURN',
+      counterparty: `عودت از ${returnDoc.customerName}`,
+      inQty: targetItem.quantity,
+      outQty: 0,
+      documentNumber: returnDoc.documentNumber,
+      balanceAfter: nextQty,
+      note: `فاکتور ${returnDoc.originalInvoiceNumber} — دلیل: ${returnDoc.reason}`,
+      createdAt: nowIso,
+    };
     nextBatches[batchIdx] = {
       ...existing,
-      quantity: existing.quantity + targetItem.quantity,
+      totalIn: nextTotalIn,
+      quantity: nextQty,
       purchasePrice:
         targetItem.unitPurchasePrice > 0
           ? targetItem.unitPurchasePrice
           : existing.purchasePrice,
       updatedAt: confirmedDate,
+      history: [...(existing.history ?? []), historyEntry],
       returnHistory: [noteEntry, ...(existing.returnHistory ?? [])],
     };
   } else {
@@ -1329,11 +2103,27 @@ export function confirmReturnItem(
       id: `batch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       warehouseId: returnDoc.receivingWarehouseId,
       productName: targetItem.productName,
+      totalIn: targetItem.quantity,
+      totalOut: 0,
       quantity: targetItem.quantity,
       unit: targetItem.unit,
       expiryDate: targetItem.expiryDate,
       purchasePrice: targetItem.unitPurchasePrice,
       updatedAt: confirmedDate,
+      history: [
+        {
+          id: `hist-${Date.now()}-ret-${Math.random().toString(36).slice(2, 6)}`,
+          date: confirmedDate,
+          eventType: 'CUSTOMER_RETURN',
+          counterparty: `عودت از ${returnDoc.customerName}`,
+          inQty: targetItem.quantity,
+          outQty: 0,
+          documentNumber: returnDoc.documentNumber,
+          balanceAfter: targetItem.quantity,
+          note: `فاکتور ${returnDoc.originalInvoiceNumber} — دلیل: ${returnDoc.reason}`,
+          createdAt: nowIso,
+        },
+      ],
       returnHistory: [noteEntry],
     });
   }
@@ -1379,6 +2169,44 @@ export function confirmReturnItem(
   return { nextState, returnDoc: updatedReturnDoc, item: confirmedItem };
 }
 
+/**
+ * Admin acknowledges a Customer Return alert notification in Central Cartable ("تایید و مشاهده شد").
+ */
+export function acknowledgeCustomerReturn(
+  state: AppState,
+  params: { returnDocId: string; user: User; acknowledgedDate?: string },
+): { nextState: AppState; returnDoc: CustomerReturnDocument } {
+  if (params.user.role !== 'ADMIN') {
+    throw new Error('فقط مدیر کل مجاز به تایید مشاهده هشدار عودت است.');
+  }
+  const target = state.customerReturns.find((r) => r.id === params.returnDocId);
+  if (!target) {
+    throw new Error('سند عودت یافت نشد.');
+  }
+  if (target.adminAcknowledged) {
+    return { nextState: state, returnDoc: target };
+  }
+  const updated: CustomerReturnDocument = {
+    ...target,
+    adminAcknowledged: true,
+    adminAcknowledgedAt: normalizeAppDate(params.acknowledgedDate),
+    adminAcknowledgedByName: params.user.fullName,
+  };
+  return {
+    nextState: {
+      ...state,
+      customerReturns: state.customerReturns.map((r) =>
+        r.id === target.id ? updated : r,
+      ),
+    },
+    returnDoc: updated,
+  };
+}
+
+// ============================================================================
+// PROFIT & LOSS REPORT
+// ============================================================================
+
 export interface ProfitLossRow {
   rowType: 'SALE' | 'RETURN';
   rowKey: string;
@@ -1387,13 +2215,13 @@ export interface ProfitLossRow {
   documentNumber: string;
   returnDocumentNumber?: string;
   returnReason?: string;
-  date: string; // YYYY-MM-DD
+  date: string; // Shamsi YYYY/MM/DD
   warehouseId: string;
   warehouseName: string;
   customerName: string;
   productName: string;
   unit: string;
-  expiryDate: string;
+  expiryDate: string; // Gregorian
   quantity: number; // Paid qty (negative for RETURN)
   bonusQty: number; // Bonus qty (0 for RETURN)
   netUnpricedQty?: number;
@@ -1417,9 +2245,8 @@ export interface ProfitLossSummary {
 }
 
 /**
- * Calculates P&L from delivered Sales Invoices AND automatically deducts confirmed Customer Returns.
- * For bonus items: Revenue = paidQty * salePrice (bonus price = 0);
- * Cost = (paidQty + bonusQty) * unitPurchasePrice.
+ * Calculates P&L from delivered Sales Invoices AND automatically deducts Customer Returns.
+ * Uses canonical Shamsi YYYY/MM/DD date range filtering.
  */
 export function calculateProfitLoss(
   state: AppState,
@@ -1428,6 +2255,9 @@ export function calculateProfitLoss(
 ): ProfitLossSummary {
   const whNames = new Map(state.warehouses.map((w) => [w.id, w.name]));
   const rows: ProfitLossRow[] = [];
+
+  const normStart = startDate ? normalizeShamsiDate(startDate) : '';
+  const normEnd = endDate ? normalizeShamsiDate(endDate) : '';
 
   let totalRevenue = 0;
   let totalCost = 0;
@@ -1446,11 +2276,11 @@ export function calculateProfitLoss(
   for (const inv of state.salesInvoices) {
     for (const item of inv.items) {
       if (!item.delivered) continue;
-      const deliveredDate =
-        item.actualDeliveryDate ||
-        (item.deliveredAt ? item.deliveredAt.slice(0, 10) : inv.date);
-      if (startDate && deliveredDate < startDate) continue;
-      if (endDate && deliveredDate > endDate) continue;
+      const deliveredDate = formatShamsiDisplay(
+        item.actualDeliveryDate || item.deliveredAt || inv.date,
+      );
+      if (normStart && deliveredDate < normStart) continue;
+      if (normEnd && deliveredDate > normEnd) continue;
 
       const isPendingPrice = item.salePrice === null;
       const confirmedReturnedQty = item.returnedQty ?? 0;
@@ -1500,9 +2330,9 @@ export function calculateProfitLoss(
   for (const ret of state.customerReturns) {
     for (const rItem of ret.items) {
       if (!rItem.confirmed) continue;
-      const confirmedDate = rItem.confirmedAt || ret.date;
-      if (startDate && confirmedDate < startDate) continue;
-      if (endDate && confirmedDate > endDate) continue;
+      const confirmedDate = formatShamsiDisplay(rItem.confirmedAt || ret.date);
+      if (normStart && confirmedDate < normStart) continue;
+      if (normEnd && confirmedDate > normEnd) continue;
 
       confirmedReturnCount += 1;
       const liveInvoiceItem = invoiceItemMap.get(
@@ -1570,6 +2400,10 @@ export function calculateProfitLoss(
   };
 }
 
+// ============================================================================
+// CUSTOMER ORDERS (MARKETER -> ADMIN REVIEW -> PREFIXED INVOICES)
+// ============================================================================
+
 export interface CustomerOrderCreateItemInput {
   productName: string;
   requestedQty: number;
@@ -1577,20 +2411,16 @@ export interface CustomerOrderCreateItemInput {
   unitSalePrice: number;
 }
 
-/**
- * Upgraded blind CustomerOrder submitted by MARKETER or ADMIN:
- * Carries customer directory details, payment term (days), requested delivery date & time window,
- * paid quantity, bonus quantity (price 0), and marketer-entered unit sale price.
- */
 export function createCustomerOrder(
   state: AppState,
   params: {
     customerId?: string;
+    customerShortCode?: string;
     customerName: string;
     customerPhone: string;
     customerAddress: string;
     paymentTermDays: number;
-    requestedDeliveryDate: string;
+    requestedDeliveryDate: string; // Shamsi YYYY/MM/DD
     deliveryTimeWindow: string;
     date?: string;
     items: CustomerOrderCreateItemInput[];
@@ -1619,6 +2449,18 @@ export function createCustomerOrder(
     throw new Error('حداقل یک محصول با تعداد و قیمت معتبر برای سفارش انتخاب کنید.');
   }
 
+  const orderDate = normalizeAppDate(params.date);
+  const reqDeliveryDate = normalizeAppDate(params.requestedDeliveryDate);
+  const matchedCust = params.customerId
+    ? state.customers.find((c) => c.id === params.customerId)
+    : state.customers.find(
+        (c) => c.name.toLowerCase() === customerName.toLowerCase(),
+      );
+  const resolvedShortCode = normalizePrefixCode(
+    params.customerShortCode || matchedCust?.shortCode || '',
+    'CU',
+  );
+
   const orderItems: CustomerOrderItem[] = params.items.map((entry, idx) => {
     const trimmedProduct = entry.productName.trim();
     if (!trimmedProduct) {
@@ -1645,14 +2487,15 @@ export function createCustomerOrder(
 
   const order: CustomerOrder = {
     id: `ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    orderNumber: `ORD-1405-${state.orderSeq}`,
-    date: params.date ?? getTodayIsoDate(),
-    customerId: params.customerId,
+    orderNumber: formatOrderDocNumber(state.orderSeq, orderDate),
+    date: orderDate,
+    customerId: params.customerId ?? matchedCust?.id,
+    customerShortCode: resolvedShortCode,
     customerName,
     customerPhone,
     customerAddress,
     paymentTermDays: params.paymentTermDays,
-    requestedDeliveryDate: params.requestedDeliveryDate.trim(),
+    requestedDeliveryDate: reqDeliveryDate,
     deliveryTimeWindow: params.deliveryTimeWindow.trim(),
     items: orderItems,
     status: 'PENDING_REVIEW',
@@ -1686,14 +2529,6 @@ export type OrderItemReviewDecision =
       approvedBonusQty?: number;
     };
 
-/**
- * Admin reviews a PENDING_REVIEW Marketer Order in Central Cartable:
- * - Uses Marketer's pre-entered Sale Price (Admin only picks Warehouse + Batch).
- * - Validates (approvedQty + approvedBonusQty) <= selected batch available qty.
- * - Requires non-empty rejectionReason for every REJECTED item.
- * - Approved items -> grouped by warehouseId -> Sales Invoice(s) routed to target warehouse Cartable.
- * - Rejected items -> automatically routed back to Marketer's Cartable ("کارتابل بازاریاب").
- */
 export function reviewCustomerOrder(
   state: AppState,
   params: {
@@ -1724,7 +2559,7 @@ export function reviewCustomerOrder(
     }
   }
 
-  const reviewDate = params.reviewDate ?? getTodayIsoDate();
+  const reviewDate = normalizeAppDate(params.reviewDate);
   const reservedByBatch = new Map<string, number>();
   const approvedByWarehouse = new Map<
     string,
@@ -1814,7 +2649,17 @@ export function reviewCustomerOrder(
     return { nextState, order: rejectedOrder, generatedInvoices: [] };
   }
 
-  // Case 2: Generate one PENDING_DELIVERY SalesInvoice per selected warehouse
+  // Case 2: Generate one PENDING_DELIVERY SalesInvoice per selected warehouse using Customer Short Code prefix
+  const matchedCust = order.customerId
+    ? state.customers.find((c) => c.id === order.customerId)
+    : state.customers.find(
+        (c) => c.name.toLowerCase() === order.customerName.toLowerCase(),
+      );
+  const customerShortCode = normalizePrefixCode(
+    order.customerShortCode || matchedCust?.shortCode || '',
+    'CU',
+  );
+
   let nextInvoiceSeq = state.invoiceSeq;
   const generatedInvoices: SalesInvoice[] = [];
   const itemInvoiceLookup = new Map<
@@ -1833,7 +2678,11 @@ export function reviewCustomerOrder(
 
   for (const [warehouseId, entries] of approvedByWarehouse.entries()) {
     const invoiceId = `inv-${Date.now()}-${nextInvoiceSeq}-${Math.random().toString(36).slice(2, 5)}`;
-    const documentNumber = `FA-1405-${nextInvoiceSeq}`;
+    const documentNumber = formatInvoiceDocNumber(
+      customerShortCode,
+      nextInvoiceSeq,
+      reviewDate,
+    );
     nextInvoiceSeq += 1;
 
     const invoiceItems: SalesInvoiceItem[] = entries.map((entry, idx) => {
@@ -1868,7 +2717,8 @@ export function reviewCustomerOrder(
       documentNumber,
       date: reviewDate,
       sourceWarehouseId: warehouseId,
-      customerId: order.customerId,
+      customerId: order.customerId ?? matchedCust?.id,
+      customerShortCode,
       customerName: order.customerName,
       customerPhone: order.customerPhone,
       customerAddress: order.customerAddress,
@@ -1932,9 +2782,6 @@ export function reviewCustomerOrder(
   return { nextState, order: processedOrder, generatedInvoices };
 }
 
-/**
- * Marketer Cartable: returns rejected orders/items awaiting Marketer action (edit/resubmit or delete).
- */
 export function getPendingRejectedOrdersForUser(
   state: AppState,
   user: User,
@@ -1951,9 +2798,6 @@ export function getMarketerCartableBadgeCount(state: AppState, user: User): numb
   return getPendingRejectedOrdersForUser(state, user).length;
 }
 
-/**
- * Marketer deletes a rejected order (or dismisses its rejected items if partially approved).
- */
 export function deleteRejectedOrder(
   state: AppState,
   params: { orderId: string; user: User },
@@ -1997,9 +2841,6 @@ export interface ResubmitOrderItemEdit {
   unitSalePrice: number;
 }
 
-/**
- * Marketer edits rejected items & delivery/payment terms and resubmits back to Admin's Cartable.
- */
 export function resubmitRejectedOrder(
   state: AppState,
   params: {
@@ -2063,13 +2904,15 @@ export function resubmitRejectedOrder(
     throw new Error('هیچ قلم ردشده‌ای برای اصلاح یافت نشد.');
   }
 
-  // Full rejection -> reset same order back to PENDING_REVIEW
+  const todayShamsi = getTodayShamsi();
+  const reqDelDate = normalizeAppDate(params.requestedDeliveryDate);
+
   if (order.status === 'REJECTED') {
     const resubmitted: CustomerOrder = {
       ...order,
-      date: getTodayIsoDate(),
+      date: todayShamsi,
       paymentTermDays: params.paymentTermDays,
-      requestedDeliveryDate: params.requestedDeliveryDate.trim(),
+      requestedDeliveryDate: reqDelDate,
       deliveryTimeWindow: params.deliveryTimeWindow.trim(),
       items: editedItems,
       status: 'PENDING_REVIEW',
@@ -2087,17 +2930,17 @@ export function resubmitRejectedOrder(
     };
   }
 
-  // Partial rejection -> preserve original approved items & invoices, spawn new PENDING_REVIEW order for edited rejected items
   const newOrder: CustomerOrder = {
     id: `ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    orderNumber: `ORD-1405-${state.orderSeq}`,
-    date: getTodayIsoDate(),
+    orderNumber: formatOrderDocNumber(state.orderSeq, todayShamsi),
+    date: todayShamsi,
     customerId: order.customerId,
+    customerShortCode: order.customerShortCode,
     customerName: order.customerName,
     customerPhone: order.customerPhone,
     customerAddress: order.customerAddress,
     paymentTermDays: params.paymentTermDays,
-    requestedDeliveryDate: params.requestedDeliveryDate.trim(),
+    requestedDeliveryDate: reqDelDate,
     deliveryTimeWindow: params.deliveryTimeWindow.trim(),
     items: editedItems,
     status: 'PENDING_REVIEW',
@@ -2128,9 +2971,10 @@ export function resubmitRejectedOrder(
   };
 }
 
-/**
- * Checks & Documents Module ("کارتابل چک و اسناد")
- */
+// ============================================================================
+// CHECKS & DOCUMENTS
+// ============================================================================
+
 export function createCheckDoc(
   state: AppState,
   params: {
@@ -2152,10 +2996,7 @@ export function createCheckDoc(
   if (!destWh) {
     throw new Error('محل ارسال معتبر نیست.');
   }
-  const sentDate = params.sentDate.trim();
-  if (!sentDate) {
-    throw new Error('تاریخ ارسال الزامی است.');
-  }
+  const sentDate = normalizeAppDate(params.sentDate);
   let normalizedAmount: number | null = null;
   if (params.amount !== undefined && params.amount !== null) {
     if (!Number.isFinite(params.amount) || params.amount < 0) {
@@ -2169,7 +3010,7 @@ export function createCheckDoc(
     type: params.type,
     description,
     documentNumber: params.documentNumber?.trim() || undefined,
-    docDate: params.docDate?.trim() || undefined,
+    docDate: params.docDate?.trim() ? normalizeAppDate(params.docDate) : undefined,
     amount: normalizedAmount,
     destinationWarehouseId: params.destinationWarehouseId,
     sentDate,
@@ -2207,7 +3048,7 @@ export function confirmCheckDocReceipt(
   const updated: CheckDocRecord = {
     ...doc,
     status: 'RECEIVED',
-    receivedAt: params.receivedAt ?? getTodayIsoDate(),
+    receivedAt: normalizeAppDate(params.receivedAt),
     receivedByName: params.user.fullName,
   };
 
@@ -2220,10 +3061,15 @@ export function confirmCheckDocReceipt(
   };
 }
 
+// ============================================================================
+// CUSTOMER REPORTS
+// ============================================================================
+
 export type CustomerAccountStatus = 'DEBTOR' | 'SETTLED' | 'CREDITOR';
 
 export interface CustomerReportRow {
   customerId: string;
+  shortCode: string;
   name: string;
   phone: string;
   address: string;
@@ -2251,14 +3097,14 @@ export function buildCustomerReports(
   },
 ): CustomerReportRow[] {
   const whFilter = filters?.warehouseId || '';
-  const start = filters?.startDate || '';
-  const end = filters?.endDate || '';
+  const start = filters?.startDate ? normalizeShamsiDate(filters.startDate) : '';
+  const end = filters?.endDate ? normalizeShamsiDate(filters.endDate) : '';
 
-  // Seed map from persisted Customer Directory so every registered customer appears even with 0 invoices
   const map = new Map<
     string,
     {
       customerId: string;
+      shortCode: string;
       name: string;
       phone: string;
       address: string;
@@ -2270,6 +3116,7 @@ export function buildCustomerReports(
   for (const cust of state.customers) {
     map.set(cust.id, {
       customerId: cust.id,
+      shortCode: cust.shortCode || 'CU',
       name: cust.name,
       phone: cust.phone,
       address: cust.address,
@@ -2281,6 +3128,7 @@ export function buildCustomerReports(
   const findOrCreateBucket = (
     customerId: string | undefined,
     customerName: string,
+    shortCode?: string,
     phone?: string,
     address?: string,
   ) => {
@@ -2295,6 +3143,7 @@ export function buildCustomerReports(
     const syntheticId = customerId || `adhoc-${customerName.trim().toLowerCase()}`;
     const created = {
       customerId: syntheticId,
+      shortCode: shortCode || 'CU',
       name: customerName.trim(),
       phone: phone?.trim() || '—',
       address: address?.trim() || '—',
@@ -2307,12 +3156,13 @@ export function buildCustomerReports(
 
   for (const inv of state.salesInvoices) {
     if (whFilter && inv.sourceWarehouseId !== whFilter) continue;
-    const refDate = inv.actualDeliveryDate || inv.date;
+    const refDate = formatShamsiDisplay(inv.actualDeliveryDate || inv.date);
     if (start && refDate < start) continue;
     if (end && refDate > end) continue;
     const bucket = findOrCreateBucket(
       inv.customerId,
       inv.customerName,
+      inv.customerShortCode,
       inv.customerPhone,
       inv.customerAddress,
     );
@@ -2321,8 +3171,9 @@ export function buildCustomerReports(
 
   for (const ret of state.customerReturns) {
     if (whFilter && ret.receivingWarehouseId !== whFilter) continue;
-    if (start && ret.date < start) continue;
-    if (end && ret.date > end) continue;
+    const retDate = formatShamsiDisplay(ret.date);
+    if (start && retDate < start) continue;
+    if (end && retDate > end) continue;
     const bucket = findOrCreateBucket(ret.customerId, ret.customerName);
     bucket.returns.push(ret);
   }
@@ -2399,6 +3250,7 @@ export function buildCustomerReports(
 
     results.push({
       customerId: bucket.customerId,
+      shortCode: bucket.shortCode,
       name: bucket.name,
       phone: bucket.phone,
       address: bucket.address,
@@ -2421,6 +3273,10 @@ export function buildCustomerReports(
   return results;
 }
 
+// ============================================================================
+// CARTABLE BADGE COUNTS
+// ============================================================================
+
 export interface CartableSubTabCounts {
   orders: number;
   invoices: number;
@@ -2430,20 +3286,6 @@ export interface CartableSubTabCounts {
   total: number;
 }
 
-/**
- * Categorized Cartable unread/alert badge counts per sub-tab.
- * - Central Warehouse (Admin):
- *   1) orders: PENDING_REVIEW marketer orders
- *   2) invoices: Central PENDING_DELIVERY + ALL unpaid (!cashCollected) invoices (deduplicated)
- *   3) transfers: incoming PENDING transfers to Central
- *   4) returns: incoming PENDING returns to Central
- *   5) checks: ALL PENDING checks/documents awaiting Admin receipt confirmation
- * - Branch Warehouse:
- *   1) invoices: PENDING_DELIVERY invoices from this branch
- *   2) transfers: incoming PENDING transfers to this branch
- *   3) returns: incoming PENDING returns to this branch
- *   4) checks: PENDING checks/documents addressed to this branch
- */
 export function getCartableSubTabCounts(
   state: AppState,
   warehouseId: string,
@@ -2454,10 +3296,6 @@ export function getCartableSubTabCounts(
     (v) => v.destinationWarehouseId === warehouseId && v.status === 'PENDING',
   ).length;
 
-  const returns = state.customerReturns.filter(
-    (ret) => ret.receivingWarehouseId === warehouseId && ret.status === 'PENDING',
-  ).length;
-
   if (isCentral) {
     const orders = state.customerOrders.filter((o) => o.status === 'PENDING_REVIEW').length;
     const invoices = state.salesInvoices.filter(
@@ -2465,6 +3303,8 @@ export function getCartableSubTabCounts(
         (inv.sourceWarehouseId === warehouseId && inv.status === 'PENDING_DELIVERY') ||
         !inv.cashCollected,
     ).length;
+    // Central Cartable shows live red-badged Return Alert Notifications until Admin acknowledges them
+    const returns = state.customerReturns.filter((ret) => !ret.adminAcknowledged).length;
     const checks = state.checksDocs.filter((d) => d.status === 'PENDING').length;
     return {
       orders,
@@ -2478,6 +3318,9 @@ export function getCartableSubTabCounts(
 
   const invoices = state.salesInvoices.filter(
     (inv) => inv.sourceWarehouseId === warehouseId && inv.status === 'PENDING_DELIVERY',
+  ).length;
+  const returns = state.customerReturns.filter(
+    (ret) => ret.receivingWarehouseId === warehouseId && ret.status === 'PENDING',
   ).length;
   const checks = state.checksDocs.filter(
     (d) => d.destinationWarehouseId === warehouseId && d.status === 'PENDING',

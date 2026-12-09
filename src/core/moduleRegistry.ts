@@ -99,7 +99,7 @@ moduleRegistry.register({
 
 moduleRegistry.register({
   id: 'profit-loss',
-  label: 'گزارش سود و زیان',
+  label: 'گزارشات',
   order: 4,
   allowedRoles: ['ADMIN'],
   warehouseScope: 'CENTRAL_ONLY',

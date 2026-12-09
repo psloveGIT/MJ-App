@@ -17,6 +17,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { ShamsiDatePicker } from '../components/ShamsiDatePicker';
 import { useApp } from '../context/AppContext';
 import {
   computePaymentOverdueStatus,
@@ -26,9 +27,10 @@ import {
   getAvailableQty,
   getCartableSubTabCounts,
   getCurrentTimeHHMM,
-  getTodayIsoDate,
+  getTodayShamsiDate,
   type OrderItemReviewDecision,
 } from '../core/domainLogic';
+import { formatShamsiDisplay } from '../utils/jalali';
 import {
   DELIVERY_TIME_WINDOWS,
   type AppState,
@@ -639,6 +641,7 @@ export const CartablePlugin: React.FC<PluginComponentProps> = ({
     confirmSaleDeliveryAction,
     confirmInvoiceCashCollectedAction,
     confirmReturnItemAction,
+    acknowledgeCustomerReturnAction,
     reviewCustomerOrderAction,
     confirmCheckDocReceiptAction,
   } = useApp();
@@ -786,14 +789,19 @@ export const CartablePlugin: React.FC<PluginComponentProps> = ({
     );
   }, [state.transferVouchers, activeWarehouse.id, statusTab]);
 
-  // 4. Incoming Customer Returns
+  // 4. Customer Returns (Central Admin sees ALL return alerts across all warehouses; Branch sees its own received returns)
   const incomingReturns = useMemo(() => {
+    if (isCentralAdmin) {
+      return state.customerReturns.filter((ret) =>
+        statusTab === 'PENDING' ? !ret.adminAcknowledged : ret.adminAcknowledged,
+      );
+    }
     return state.customerReturns.filter(
       (ret) =>
         ret.receivingWarehouseId === activeWarehouse.id &&
         (statusTab === 'PENDING' ? ret.status === 'PENDING' : ret.status === 'COMPLETED'),
     );
-  }, [state.customerReturns, activeWarehouse.id, statusTab]);
+  }, [state.customerReturns, isCentralAdmin, activeWarehouse.id, statusTab]);
 
   // 5. Checks & Documents
   const visibleChecksDocs = useMemo(() => {
@@ -817,7 +825,7 @@ export const CartablePlugin: React.FC<PluginComponentProps> = ({
 
   const handleConfirmSaleItem = (invoiceId: string, itemId: string) => {
     setActionError(null);
-    const actualDate = deliveryDateDrafts[itemId] || getTodayIsoDate();
+    const actualDate = deliveryDateDrafts[itemId] || getTodayShamsiDate();
     const actualTime = deliveryTimeDrafts[itemId] || getCurrentTimeHHMM();
     const res = confirmSaleDeliveryAction(invoiceId, itemId, actualDate, actualTime);
     if (!res.ok) {
@@ -838,6 +846,14 @@ export const CartablePlugin: React.FC<PluginComponentProps> = ({
     const res = confirmReturnItemAction(returnDocId, itemId);
     if (!res.ok) {
       setActionError(res.error ?? 'خطا در تایید وصول عودتی.');
+    }
+  };
+
+  const handleAcknowledgeReturn = (returnDocId: string) => {
+    setActionError(null);
+    const res = acknowledgeCustomerReturnAction(returnDocId);
+    if (!res.ok) {
+      setActionError(res.error ?? 'خطا در تایید مشاهده عودت.');
     }
   };
 
@@ -1091,15 +1107,16 @@ export const CartablePlugin: React.FC<PluginComponentProps> = ({
                 htmlFor="cartable-filter-date"
                 className="block text-[11px] font-medium text-[#64645F] mb-1"
               >
-                تاریخ تحویل
+                تاریخ تحویل (شمسی)
               </label>
-              <input
+              <ShamsiDatePicker
                 id="cartable-filter-date"
-                type="date"
-                dir="ltr"
                 value={filterDeliveryDate}
-                onChange={(e) => setFilterDeliveryDate(e.target.value)}
-                className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-xs font-latin text-left focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
+                onChange={setFilterDeliveryDate}
+                allowClear
+                compact
+                placeholder="1405/09/18"
+                ariaLabel="تاریخ تحویل (شمسی)"
               />
             </div>
           </div>
@@ -1475,7 +1492,7 @@ export const CartablePlugin: React.FC<PluginComponentProps> = ({
                   {/* Invoice Line Items */}
                   <div className="divide-y divide-[#E6E4DD]">
                     {invoice.items.map((item) => {
-                      const draftDate = deliveryDateDrafts[item.id] ?? getTodayIsoDate();
+                      const draftDate = deliveryDateDrafts[item.id] ?? getTodayShamsiDate();
                       const draftTime = deliveryTimeDrafts[item.id] ?? getCurrentTimeHHMM();
                       const bonusQty = item.bonusQty ?? 0;
 
@@ -1501,12 +1518,11 @@ export const CartablePlugin: React.FC<PluginComponentProps> = ({
                               </span>
                             )}
                             <span className="text-xs text-[#64645F]">
-                              انقضا:{' '}
+                              انقضا (میلادی):{' '}
                               <span dir="ltr" className="font-latin text-[#18181B]">
                                 {formatExpiryDisplay(item.expiryDate)}
                               </span>
                             </span>
-                            {/* Sale price STRICTLY ADMIN ONLY — never in DOM for BRANCH_USER */}
                             {isAdmin && (
                               <span className="text-xs text-[#64645F] tabular-nums">
                                 قیمت واحد:{' '}
@@ -1524,25 +1540,25 @@ export const CartablePlugin: React.FC<PluginComponentProps> = ({
                               <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#047857] bg-[#ECFDF5] border border-[#A7F3D0] px-3 py-1.5 rounded-lg">
                                 <Check className="w-3.5 h-3.5" aria-hidden="true" />
                                 <span>
-                                  تحویل شد ({item.actualDeliveryDate || item.deliveredAt?.slice(0, 10)}
+                                  تحویل شد ({formatShamsiDisplay(item.actualDeliveryDate || item.deliveredAt)}
                                   {item.actualDeliveryTime ? ` · ${item.actualDeliveryTime}` : ''})
                                 </span>
                               </span>
                             ) : isOwnWarehouseInvoice || isAdmin ? (
                               <div className="flex flex-wrap items-center gap-2">
-                                <input
-                                  type="date"
-                                  dir="ltr"
-                                  aria-label={`تاریخ تحویل واقعی ${item.productName}`}
-                                  value={draftDate}
-                                  onChange={(e) =>
-                                    setDeliveryDateDrafts((prev) => ({
-                                      ...prev,
-                                      [item.id]: e.target.value,
-                                    }))
-                                  }
-                                  className="bg-[#F8F7F4] border border-[#E6E4DD] rounded-md px-2 py-1.5 text-xs font-latin focus:outline-none focus:border-[#1D4ED8]"
-                                />
+                                <div className="w-36">
+                                  <ShamsiDatePicker
+                                    compact
+                                    value={draftDate}
+                                    onChange={(val) =>
+                                      setDeliveryDateDrafts((prev) => ({
+                                        ...prev,
+                                        [item.id]: val,
+                                      }))
+                                    }
+                                    ariaLabel={`تاریخ تحویل واقعی ${item.productName}`}
+                                  />
+                                </div>
                                 <input
                                   type="time"
                                   dir="ltr"
@@ -1686,88 +1702,153 @@ export const CartablePlugin: React.FC<PluginComponentProps> = ({
       )}
 
       {/* ===================================================================
-          SUB-TAB 4: عودت از خریدار
+          SUB-TAB 4: عودت از خریدار (Return Alert Notifications for Admin + Return Logs)
          =================================================================== */}
       {activeCategory === 'RETURNS' && (
         <section className="space-y-4">
           {incomingReturns.length === 0 ? (
             <div className="bg-white border border-[#E6E4DD] rounded-xl p-10 text-center text-xs text-[#64645F]">
-              {statusTab === 'PENDING'
-                ? 'سند عودت از خریدار در انتظار وصول برای این انبار وجود ندارد.'
-                : 'هنوز سند عودت وصول‌شده‌ای ثبت نشده است.'}
+              {isCentralAdmin
+                ? statusTab === 'PENDING'
+                  ? 'هشدار عودت جدیدی در انتظار مشاهده و تایید مدیریت نیست.'
+                  : 'هنوز سند عودت مشاهده‌شده‌ای ثبت نشده است.'
+                : statusTab === 'PENDING'
+                  ? 'سند عودت در انتظار تایید برای این انبار وجود ندارد.'
+                  : 'هنوز سند عودتی برای این انبار ثبت نشده است.'}
             </div>
           ) : (
-            incomingReturns.map((retDoc) => (
-              <div
-                key={retDoc.id}
-                className="bg-white border border-[#E6E4DD] rounded-xl overflow-hidden"
-              >
-                <div className="px-5 py-4 border-b border-[#E6E4DD] flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-3 text-xs">
-                    <span className="inline-flex items-center gap-1.5 font-bold text-sm text-[#18181B] font-latin" dir="ltr">
-                      <RotateCcw className="w-4 h-4 text-[#B45309]" aria-hidden="true" />
-                      <span>{retDoc.documentNumber}</span>
-                    </span>
-                    <span aria-hidden="true" className="text-[#E6E4DD]">|</span>
-                    <span className="text-[#64645F]">
-                      مرجع فاکتور:{' '}
-                      <strong dir="ltr" className="font-latin text-[#18181B]">
-                        {retDoc.originalInvoiceNumber}
-                      </strong>
-                    </span>
-                    <span aria-hidden="true" className="text-[#64645F]">·</span>
-                    <span className="text-[#64645F]">
-                      خریدار: <strong className="text-[#18181B]">{retDoc.customerName}</strong>
-                    </span>
-                    <span aria-hidden="true" className="text-[#64645F]">·</span>
-                    <span className="text-[#B45309] font-medium">دلیل: {retDoc.reason}</span>
+            incomingReturns.map((retDoc) => {
+              const showAlertRibbon = isCentralAdmin && !retDoc.adminAcknowledged;
+              return (
+                <div
+                  key={retDoc.id}
+                  className={`bg-white rounded-xl overflow-hidden ${
+                    showAlertRibbon
+                      ? 'border-2 border-[#DC2626]/65 shadow-xs'
+                      : 'border border-[#E6E4DD]'
+                  }`}
+                >
+                  {showAlertRibbon && (
+                    <div className="px-5 py-2.5 bg-[#FEF2F2] border-b border-[#FECACA] text-[#DC2626] flex flex-wrap items-center justify-between gap-3 text-xs">
+                      <div className="flex items-center gap-2 font-bold">
+                        <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        <span>
+                          هشدار عودت از خریدار — موجودی {whNameMap.get(retDoc.receivingWarehouseId)} افزایش یافت و فاکتور {retDoc.originalInvoiceNumber} اصلاح شد
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleAcknowledgeReturn(retDoc.id)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-bold transition whitespace-nowrap"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>تایید و مشاهده شد</span>
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="px-5 py-4 border-b border-[#E6E4DD] flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-3 text-xs">
+                      <span
+                        className="inline-flex items-center gap-1.5 font-bold text-sm text-[#18181B] font-latin"
+                        dir="ltr"
+                      >
+                        <RotateCcw className="w-4 h-4 text-[#B45309]" aria-hidden="true" />
+                        <span>{retDoc.documentNumber}</span>
+                      </span>
+                      <span aria-hidden="true" className="text-[#E6E4DD]">|</span>
+                      <span className="text-[#64645F]">
+                        مرجع فاکتور:{' '}
+                        <strong dir="ltr" className="font-latin text-[#1D4ED8]">
+                          {retDoc.originalInvoiceNumber}
+                        </strong>
+                      </span>
+                      <span aria-hidden="true" className="text-[#64645F]">·</span>
+                      <span className="text-[#64645F]">
+                        خریدار: <strong className="text-[#18181B]">{retDoc.customerName}</strong>
+                      </span>
+                      <span aria-hidden="true" className="text-[#64645F]">·</span>
+                      <span className="text-[#64645F]">
+                        انبار دریافت‌کننده:{' '}
+                        <strong className="text-[#18181B]">
+                          {whNameMap.get(retDoc.receivingWarehouseId)}
+                        </strong>
+                      </span>
+                      <span aria-hidden="true" className="text-[#64645F]">·</span>
+                      <span className="font-mono text-[#64645F]" dir="ltr">
+                        {formatShamsiDisplay(retDoc.date)}
+                      </span>
+                      <span aria-hidden="true" className="text-[#64645F]">·</span>
+                      <span className="text-[#B45309] font-medium">دلیل: {retDoc.reason}</span>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {isCentralAdmin && retDoc.adminAcknowledged && (
+                        <span className="inline-flex items-center gap-1 text-xs font-medium text-[#047857] bg-[#ECFDF5] border border-[#A7F3D0] px-2.5 py-1 rounded-lg">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>مشاهده شد ({formatShamsiDisplay(retDoc.adminAcknowledgedAt)})</span>
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onOpenPrint({ type: 'RETURN', returnDoc: retDoc })}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1D4ED8] border border-[#E6E4DD] hover:border-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap"
+                      >
+                        <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>چاپ سند عودت A4</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="divide-y divide-[#E6E4DD]">
+                    {retDoc.items.map((item) => (
+                      <div
+                        key={item.id}
+                        className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-4"
+                      >
+                        <div className="flex flex-wrap items-center gap-3 text-sm">
+                          <span dir="ltr" className="font-medium text-[#18181B]">
+                            {item.productName}
+                          </span>
+                          <span className="text-xs text-[#64645F] tabular-nums">
+                            تعداد عودتی:{' '}
+                            <strong className="text-[#18181B]">{formatNumber(item.quantity)}</strong>{' '}
+                            {item.unit}
+                          </span>
+                          <span className="text-xs text-[#64645F]">
+                            انقضا (میلادی):{' '}
+                            <span dir="ltr" className="font-latin text-[#18181B]">
+                              {formatExpiryDisplay(item.expiryDate)}
+                            </span>
+                          </span>
+                        </div>
+
+                        <div>
+                          {item.confirmed ? (
+                            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#047857] bg-[#ECFDF5] border border-[#A7F3D0] px-3 py-1.5 rounded-lg">
+                              <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>
+                                به موجودی انبار اضافه شد ({formatShamsiDisplay(item.confirmedAt)})
+                              </span>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleConfirmReturnItem(retDoc.id, item.id)}
+                              aria-label={`تایید وصول عودتی ${item.productName}`}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors"
+                            >
+                              <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>تایید وصول عودتی</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 </div>
-
-                <div className="divide-y divide-[#E6E4DD]">
-                  {retDoc.items.map((item) => (
-                    <div
-                      key={item.id}
-                      className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-4"
-                    >
-                      <div className="flex flex-wrap items-center gap-3 text-sm">
-                        <span dir="ltr" className="font-medium text-[#18181B]">
-                          {item.productName}
-                        </span>
-                        <span className="text-xs text-[#64645F] tabular-nums">
-                          تعداد عودتی: <strong className="text-[#18181B]">{formatNumber(item.quantity)}</strong> {item.unit}
-                        </span>
-                        <span className="text-xs text-[#64645F]">
-                          انقضا:{' '}
-                          <span dir="ltr" className="font-latin text-[#18181B]">
-                            {formatExpiryDisplay(item.expiryDate)}
-                          </span>
-                        </span>
-                      </div>
-
-                      <div>
-                        {item.confirmed ? (
-                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#047857] bg-[#ECFDF5] border border-[#A7F3D0] px-3 py-1.5 rounded-lg">
-                            <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>وصول عودتی تایید شد ({item.confirmedAt})</span>
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => handleConfirmReturnItem(retDoc.id, item.id)}
-                            aria-label={`تایید وصول عودتی ${item.productName}`}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors"
-                          >
-                            <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>تایید وصول عودتی</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ))
+              );
+            })
           )}
         </section>
       )}

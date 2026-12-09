@@ -17,24 +17,25 @@ export const WarehouseSelectorGrid: React.FC<WarehouseSelectorGridProps> = ({
   const { state, currentUser, addWarehouse } = useApp();
   const [showAddForm, setShowAddForm] = useState(false);
   const [newName, setNewName] = useState('');
+  const [newCode, setNewCode] = useState('');
   const [newCity, setNewCity] = useState('');
   const [error, setError] = useState<string | null>(null);
 
   if (!currentUser) return null;
 
   const isAdmin = currentUser.role === 'ADMIN';
-  // Display ALL branch warehouses; blue & clickable only when accessible, gray & locked otherwise
   const branchWarehouses = state.warehouses.filter((w) => !w.isCentral);
 
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    const res = addWarehouse(newName, newCity);
+    const res = addWarehouse(newName, newCode, newCity);
     if (!res.ok) {
       setError(res.error ?? 'خطا در ثبت انبار.');
       return;
     }
     setNewName('');
+    setNewCode('');
     setNewCity('');
     setShowAddForm(false);
   };
@@ -73,23 +74,49 @@ export const WarehouseSelectorGrid: React.FC<WarehouseSelectorGridProps> = ({
             <div className="text-sm font-semibold text-[#18181B] mb-4">
               تعریف انبار شعبه جدید
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 items-end">
               <div>
                 <label
                   htmlFor="new-wh-name"
                   className="block text-xs font-medium text-[#18181B] mb-1.5"
                 >
-                  نام انبار
+                  نام انبار *
                 </label>
                 <input
                   id="new-wh-name"
                   type="text"
+                  required
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   placeholder="مثلاً: انبار شیراز"
                   className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
                 />
               </div>
+
+              <div>
+                <label
+                  htmlFor="new-wh-code"
+                  className="block text-xs font-medium text-[#18181B] mb-1.5"
+                >
+                  کد اختصاری انبار (لاتین) *
+                </label>
+                <input
+                  id="new-wh-code"
+                  type="text"
+                  dir="ltr"
+                  required
+                  maxLength={3}
+                  value={newCode}
+                  onChange={(e) =>
+                    setNewCode(
+                      e.target.value.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3),
+                    )
+                  }
+                  placeholder="مثلاً SH"
+                  className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-sm font-mono uppercase text-left focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
+                />
+              </div>
+
               <div>
                 <label
                   htmlFor="new-wh-city"
@@ -106,6 +133,7 @@ export const WarehouseSelectorGrid: React.FC<WarehouseSelectorGridProps> = ({
                   className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
                 />
               </div>
+
               <div className="flex items-center gap-2">
                 <button
                   type="submit"
@@ -142,7 +170,7 @@ export const WarehouseSelectorGrid: React.FC<WarehouseSelectorGridProps> = ({
                 disabled={!accessible}
                 onClick={() => accessible && onEnterWarehouse(wh)}
                 aria-label={accessible ? `ورود به ${wh.name}` : `${wh.name} (غیرفعال)`}
-                className={`relative rounded-2xl p-8 flex flex-col items-center justify-center gap-3.5 min-h-[172px] transition-colors ${
+                className={`relative rounded-2xl p-8 flex flex-col items-center justify-center gap-3 min-h-[172px] transition-colors ${
                   accessible
                     ? 'bg-[#1D4ED8] hover:bg-[#1E40AF] text-white shadow-sm focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#1D4ED8]'
                     : 'bg-[#E5E7EB] text-[#9CA3AF] cursor-not-allowed'
@@ -165,6 +193,14 @@ export const WarehouseSelectorGrid: React.FC<WarehouseSelectorGridProps> = ({
 
                 <Building2 className="w-9 h-9" aria-hidden="true" />
                 <span className="text-lg font-bold">{wh.name}</span>
+                <span
+                  dir="ltr"
+                  className={`text-xs font-mono tracking-wider ${
+                    accessible ? 'text-blue-100' : 'text-[#9CA3AF]'
+                  }`}
+                >
+                  کد: {wh.code}
+                </span>
                 {!accessible && (
                   <span className="text-[11px] font-normal text-[#9CA3AF]">
                     بدون دسترسی

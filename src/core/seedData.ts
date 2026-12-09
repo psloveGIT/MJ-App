@@ -1,10 +1,12 @@
 import type { AppState, ProductBatch, User, Warehouse } from './types';
 
-export const STATE_VERSION = 6;
+export const STATE_VERSION = 7;
 export const CENTRAL_WAREHOUSE_ID = 'wh-central';
 export const RASHT_WAREHOUSE_ID = 'wh-rasht';
 export const SARI_WAREHOUSE_ID = 'wh-sari';
 export const GOLESTAN_WAREHOUSE_ID = 'wh-golestan';
+
+export const SEED_SHAMSI_DATE = '1405/09/18';
 
 // Exact 38 canonical real products in the master catalog (strictly as provided — zero duplicates or invented products)
 export const MASTER_PRODUCT_CATALOG: string[] = [
@@ -60,35 +62,45 @@ export const DEFAULT_RETURN_REASONS: string[] = [
   'اتمام تاریخ مصرف',
 ];
 
-// Exact 4 warehouses
+export const DEFAULT_UNITS: string[] = ['عدد', 'بسته', 'سرنگ', 'ویال', 'جعبه'];
+
+// Exact 4 warehouses with custom 2-letter Latin prefix codes
 const SEED_WAREHOUSES: Warehouse[] = [
   {
     id: CENTRAL_WAREHOUSE_ID,
-    name: 'انبار مرکزی',
+    name: 'انبار مرکزی (نوشهر)',
+    code: 'MJ',
+    columnHeader: 'موجودی مرکزی (نوشهر)',
     isCentral: true,
-    city: 'مرکز توزیع',
-    createdAt: '2026-01-01',
-  },
-  {
-    id: RASHT_WAREHOUSE_ID,
-    name: 'انبار رشت',
-    isCentral: false,
-    city: 'رشت',
-    createdAt: '2026-01-05',
+    city: 'نوشهر',
+    createdAt: '1404/10/11',
   },
   {
     id: SARI_WAREHOUSE_ID,
     name: 'انبار ساری',
+    code: 'SA',
+    columnHeader: 'موجودی ساری',
     isCentral: false,
     city: 'ساری',
-    createdAt: '2026-01-05',
+    createdAt: '1404/10/15',
+  },
+  {
+    id: RASHT_WAREHOUSE_ID,
+    name: 'انبار رشت',
+    code: 'RA',
+    columnHeader: 'موجودی رشت',
+    isCentral: false,
+    city: 'رشت',
+    createdAt: '1404/10/15',
   },
   {
     id: GOLESTAN_WAREHOUSE_ID,
-    name: 'انبار گلستان',
+    name: 'انبار گلستان (علی‌آباد)',
+    code: 'AL',
+    columnHeader: 'موجودی گلستان (علی‌آباد)',
     isCentral: false,
-    city: 'گلستان',
-    createdAt: '2026-01-10',
+    city: 'علی‌آباد',
+    createdAt: '1404/10/20',
   },
 ];
 
@@ -102,12 +114,12 @@ const SEED_USERS: User[] = [
     role: 'ADMIN',
     assignedWarehouseIds: [
       CENTRAL_WAREHOUSE_ID,
-      RASHT_WAREHOUSE_ID,
       SARI_WAREHOUSE_ID,
+      RASHT_WAREHOUSE_ID,
       GOLESTAN_WAREHOUSE_ID,
     ],
     mustChangePassword: false,
-    createdAt: '2026-01-01',
+    createdAt: '1404/10/11',
   },
   {
     id: 'usr-sari',
@@ -117,7 +129,7 @@ const SEED_USERS: User[] = [
     role: 'BRANCH_USER',
     assignedWarehouseIds: [SARI_WAREHOUSE_ID],
     mustChangePassword: true,
-    createdAt: '2026-01-12',
+    createdAt: '1404/10/22',
   },
   {
     id: 'usr-rasht',
@@ -127,17 +139,17 @@ const SEED_USERS: User[] = [
     role: 'BRANCH_USER',
     assignedWarehouseIds: [RASHT_WAREHOUSE_ID],
     mustChangePassword: true,
-    createdAt: '2026-01-15',
+    createdAt: '1404/10/25',
   },
   {
     id: 'usr-golestan',
     username: 'golestan_user',
     password: '123456',
-    fullName: 'مسئول انبار گلستان',
+    fullName: 'مسئول انبار گلستان (علی‌آباد)',
     role: 'BRANCH_USER',
     assignedWarehouseIds: [GOLESTAN_WAREHOUSE_ID],
     mustChangePassword: true,
-    createdAt: '2026-01-18',
+    createdAt: '1404/10/28',
   },
   {
     id: 'usr-marketer',
@@ -147,13 +159,13 @@ const SEED_USERS: User[] = [
     role: 'MARKETER',
     assignedWarehouseIds: [],
     mustChangePassword: true,
-    createdAt: '2026-01-20',
+    createdAt: '1404/10/30',
   },
 ];
 
 interface RawInventoryRow {
   product: string;
-  expiryDate: string;
+  expiryDate: string; // STRICTLY Gregorian
   qty: number;
 }
 
@@ -228,7 +240,7 @@ const RASHT_RAW_ROWS: RawInventoryRow[] = [
   { product: 'P.silk', expiryDate: '2029-01', qty: 0 },
 ];
 
-// Exact 40 real rows for انبار گلستان (Total: 342)
+// Exact 40 real rows for انبار گلستان (علی‌آباد) (Total: 342)
 const GOLESTAN_RAW_ROWS: RawInventoryRow[] = [
   { product: 'Profhilo', expiryDate: '2028-02', qty: 9 },
   { product: 'Stractura', expiryDate: '2027-11', qty: 3 },
@@ -277,16 +289,35 @@ function buildWarehouseBatches(
   prefix: string,
   rows: RawInventoryRow[],
 ): ProductBatch[] {
-  return rows.map((row, idx) => ({
-    id: `${prefix}-${String(idx + 1).padStart(2, '0')}`,
-    warehouseId,
-    productName: row.product,
-    quantity: row.qty,
-    unit: 'عدد',
-    expiryDate: row.expiryDate,
-    purchasePrice: 0,
-    updatedAt: '2026-12-09',
-  }));
+  return rows.map((row, idx) => {
+    const id = `${prefix}-${String(idx + 1).padStart(2, '0')}`;
+    return {
+      id,
+      warehouseId,
+      productName: row.product,
+      totalIn: row.qty,
+      totalOut: 0,
+      quantity: row.qty,
+      unit: 'عدد',
+      expiryDate: row.expiryDate,
+      purchasePrice: 0,
+      updatedAt: SEED_SHAMSI_DATE,
+      history: [
+        {
+          id: `hist-open-${id}`,
+          date: SEED_SHAMSI_DATE,
+          eventType: 'OPENING',
+          counterparty: 'موجودی اولیه',
+          inQty: row.qty,
+          outQty: 0,
+          documentNumber: '—',
+          balanceAfter: row.qty,
+          note: 'موجودی اولیه ثبت‌شده در انبار',
+          createdAt: '2026-12-09T00:00:00.000Z',
+        },
+      ],
+    };
+  });
 }
 
 const SARI_SEED_BATCHES: ProductBatch[] = buildWarehouseBatches(
@@ -306,11 +337,12 @@ const GOLESTAN_SEED_BATCHES: ProductBatch[] = buildWarehouseBatches(
 );
 
 /**
- * Clean v6 seed state:
- * - انبار مرکزی starts completely EMPTY (0 batches)
+ * Clean v7 seed state:
+ * - انبار مرکزی (نوشهر) [MJ] starts completely EMPTY (0 batches)
  * - Exact 38 canonical products unified across all warehouses
- * - Only the exact real inventory lists for Sari (44 rows / 667), Rasht (19 rows / 185), Golestan (40 rows / 342)
- * - Zero demo orders, zero demo transfers, zero demo invoices, zero demo returns, zero demo customers, zero demo checks
+ * - Only the exact real inventory lists for Sari [SA] (44 rows / 667), Rasht [RA] (19 rows / 185), Golestan [AL] (40 rows / 342)
+ * - Every batch tracks totalIn, totalOut, quantity = totalIn - totalOut, and chronological history[]
+ * - Custom document sequences start at 1 (formatted 0001)
  */
 export function createInitialSeedState(): AppState {
   return {
@@ -321,6 +353,7 @@ export function createInitialSeedState(): AppState {
     productCatalog: [...MASTER_PRODUCT_CATALOG],
     suppliers: [...DEFAULT_SUPPLIERS],
     returnReasons: [...DEFAULT_RETURN_REASONS],
+    units: [...DEFAULT_UNITS],
     batches: [
       ...SARI_SEED_BATCHES,
       ...RASHT_SEED_BATCHES,
@@ -333,9 +366,9 @@ export function createInitialSeedState(): AppState {
     customerOrders: [],
     checksDocs: [],
     passwordResetRequests: [],
-    voucherSeq: 1001,
-    invoiceSeq: 2001,
-    returnSeq: 3001,
-    orderSeq: 1001,
+    voucherSeq: 1,
+    invoiceSeq: 1,
+    returnSeq: 1,
+    orderSeq: 1,
   };
 }

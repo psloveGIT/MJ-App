@@ -7,6 +7,7 @@ import {
   Send,
   Trash2,
 } from 'lucide-react';
+import { ShamsiDatePicker } from '../../components/ShamsiDatePicker';
 import { useApp } from '../../context/AppContext';
 import {
   formatNumber,
@@ -18,6 +19,7 @@ import {
   type CustomerOrder,
   type GlobalPluginComponentProps,
 } from '../../core/types';
+import { formatShamsiDisplay, normalizeShamsiDate } from '../../utils/jalali';
 
 interface OrderEditState {
   paymentTermDays: string;
@@ -37,9 +39,6 @@ interface OrderEditState {
  * Marketer Cartable Plugin ("کارتابل بازاریاب"):
  * Displays all rejected orders/items with Admin's exact "دلیل رد درخواست".
  * Strictly blind-inventory (zero warehouse stock, expiry dates, or purchase prices).
- * Actions per rejected order:
- * 1) "حذف" (Delete cleanly)
- * 2) "اصلاح و ارسال مجدد" (Edit price, qty, bonus, delivery date/window, payment term and resubmit to Admin Cartable)
  */
 export const MarketerCartablePlugin: React.FC<GlobalPluginComponentProps> = ({
   currentUser,
@@ -82,7 +81,7 @@ export const MarketerCartablePlugin: React.FC<GlobalPluginComponentProps> = ({
     setEditingOrderId(order.id);
     setEditDraft({
       paymentTermDays: String(order.paymentTermDays ?? 0),
-      requestedDeliveryDate: order.requestedDeliveryDate,
+      requestedDeliveryDate: normalizeShamsiDate(order.requestedDeliveryDate),
       deliveryTimeWindow: order.deliveryTimeWindow,
       items: itemsMap,
     });
@@ -214,7 +213,8 @@ export const MarketerCartablePlugin: React.FC<GlobalPluginComponentProps> = ({
                     </span>
                     <span className="text-[#FECACA]">|</span>
                     <span className="text-[#64645F]">
-                      خریدار: <strong className="text-[#18181B]">{order.customerName}</strong>
+                      خریدار:{' '}
+                      <strong className="text-[#18181B]">{order.customerName}</strong>
                     </span>
                     <span className="text-[#64645F]">·</span>
                     <span className="text-[#64645F]">
@@ -227,7 +227,7 @@ export const MarketerCartablePlugin: React.FC<GlobalPluginComponentProps> = ({
                     <span className="text-[#64645F]">
                       تحویل:{' '}
                       <strong dir="ltr" className="font-latin text-[#18181B]">
-                        {order.requestedDeliveryDate}
+                        {formatShamsiDisplay(order.requestedDeliveryDate)}
                       </strong>{' '}
                       ({order.deliveryTimeWindow})
                     </span>
@@ -432,21 +432,17 @@ export const MarketerCartablePlugin: React.FC<GlobalPluginComponentProps> = ({
                           htmlFor={`resub-date-${order.id}`}
                           className="block text-[11px] font-medium text-[#18181B] mb-1"
                         >
-                          تاریخ تحویل محصول
+                          تاریخ تحویل محصول (شمسی)
                         </label>
-                        <input
+                        <ShamsiDatePicker
                           id={`resub-date-${order.id}`}
-                          type="date"
-                          dir="ltr"
                           value={editDraft.requestedDeliveryDate}
-                          onChange={(e) =>
+                          onChange={(val) =>
                             setEditDraft((prev) =>
-                              prev
-                                ? { ...prev, requestedDeliveryDate: e.target.value }
-                                : prev,
+                              prev ? { ...prev, requestedDeliveryDate: val } : prev,
                             )
                           }
-                          className="w-full bg-white border border-[#E6E4DD] rounded-md px-2.5 py-1.5 text-xs font-latin text-left focus:outline-none focus:border-[#1D4ED8]"
+                          compact
                         />
                       </div>
 

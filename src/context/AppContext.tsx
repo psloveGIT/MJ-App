@@ -1,8 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
+  acknowledgeCustomerReturn,
   addCustomerToState,
+  addProductToCatalog,
   addReturnReasonToState,
   addSupplierToState,
+  addUnitToState,
   applyStockIn,
   confirmCheckDocReceipt,
   confirmInvoiceCashCollected,
@@ -14,10 +17,20 @@ import {
   createCustomerReturn,
   createSalesInvoice,
   createTransferVoucher,
+  deleteCustomerFromState,
+  deleteProductFromState,
   deleteRejectedOrder,
-  getTodayIsoDate,
+  deleteReturnReasonFromState,
+  deleteSupplierFromState,
+  deleteUnitFromState,
+  getTodayShamsiDate,
+  renameProductInState,
+  renameReturnReasonInState,
+  renameSupplierInState,
+  renameUnitInState,
   resubmitRejectedOrder,
   reviewCustomerOrder,
+  updateCustomerInState,
   updateSaleItemPrice,
   type CustomerOrderCreateItemInput,
   type CustomerReturnCreateItemInput,
@@ -52,14 +65,39 @@ interface AppContextValue {
   logout: () => void;
   changeOwnPassword: (newPassword: string) => { ok: boolean; error?: string };
   submitForgotPasswordRequest: (username: string, note?: string) => { ok: boolean; error?: string };
-  addWarehouse: (name: string, city?: string) => { ok: boolean; error?: string; warehouse?: Warehouse };
+  addWarehouse: (
+    name: string,
+    code: string,
+    city?: string,
+  ) => { ok: boolean; error?: string; warehouse?: Warehouse };
+  // Master-list CRUD actions
+  addProduct: (name: string) => { ok: boolean; error?: string; product?: string };
+  renameProduct: (oldName: string, newName: string) => { ok: boolean; error?: string; product?: string };
+  deleteProduct: (name: string) => { ok: boolean; error?: string };
   addSupplier: (name: string) => { ok: boolean; error?: string; supplier?: string };
+  renameSupplier: (oldName: string, newName: string) => { ok: boolean; error?: string; supplier?: string };
+  deleteSupplier: (name: string) => { ok: boolean; error?: string };
   addReturnReason: (reason: string) => { ok: boolean; error?: string; reason?: string };
+  renameReturnReason: (oldReason: string, newReason: string) => { ok: boolean; error?: string; reason?: string };
+  deleteReturnReason: (reason: string) => { ok: boolean; error?: string };
+  addUnit: (unit: string) => { ok: boolean; error?: string; unit?: string };
+  renameUnit: (oldUnit: string, newUnit: string) => { ok: boolean; error?: string; unit?: string };
+  deleteUnit: (unit: string) => { ok: boolean; error?: string };
   addCustomer: (params: {
     name: string;
+    shortCode: string;
     phone: string;
     address: string;
   }) => { ok: boolean; error?: string; customer?: Customer };
+  updateCustomer: (params: {
+    id: string;
+    name: string;
+    shortCode: string;
+    phone: string;
+    address: string;
+  }) => { ok: boolean; error?: string; customer?: Customer };
+  deleteCustomer: (customerId: string) => { ok: boolean; error?: string };
+  // Users
   createUser: (params: {
     username: string;
     fullName: string;
@@ -74,6 +112,7 @@ interface AppContextValue {
     resolveRequestId?: string,
   ) => { ok: boolean; error?: string };
   updateUserWarehouses: (userId: string, assignedWarehouseIds: string[]) => void;
+  // Inventory & Transactions
   submitStockIn: (input: Omit<StockInInput, 'user'>) => { ok: boolean; error?: string };
   submitTransfer: (params: {
     sourceWarehouseId: string;
@@ -87,6 +126,7 @@ interface AppContextValue {
   submitSale: (params: {
     sourceWarehouseId: string;
     customerId?: string;
+    customerShortCode?: string;
     customerName: string;
     customerPhone?: string;
     customerAddress?: string;
@@ -117,8 +157,10 @@ interface AppContextValue {
     items: CustomerReturnCreateItemInput[];
   }) => { ok: boolean; error?: string; returnDoc?: CustomerReturnDocument };
   confirmReturnItemAction: (returnDocId: string, itemId: string) => { ok: boolean; error?: string };
+  acknowledgeCustomerReturnAction: (returnDocId: string) => { ok: boolean; error?: string };
   submitCustomerOrder: (params: {
     customerId?: string;
+    customerShortCode?: string;
     customerName: string;
     customerPhone: string;
     customerAddress: string;
@@ -242,7 +284,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         id: `pwdreq-${Date.now()}`,
         username: trimmed,
         note: note?.trim() || undefined,
-        requestedAt: getTodayIsoDate(),
+        requestedAt: getTodayShamsiDate(),
         status: 'PENDING' as const,
       };
       setState((prev) => ({
@@ -255,7 +297,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const addWarehouse = useCallback(
-    (name: string, city?: string) => {
+    (name: string, code: string, city?: string) => {
       if (!currentUser || currentUser.role !== 'ADMIN') {
         return { ok: false, error: 'فقط مدیر کل مجاز به ایجاد انبار جدید است.' };
       }
@@ -263,15 +305,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!trimmed) {
         return { ok: false, error: 'نام انبار را وارد کنید.' };
       }
+      const cleanCode = (code ?? '').trim().toUpperCase();
+      if (!/^[A-Z]{2,3}$/.test(cleanCode)) {
+        return {
+          ok: false,
+          error: 'کد اختصاری انبار باید ۲ یا ۳ حرف انگلیسی بزرگ باشد (مثلاً SH یا TEH).',
+        };
+      }
       if (state.warehouses.some((w) => w.name === trimmed)) {
         return { ok: false, error: 'انباری با این نام از قبل وجود دارد.' };
       }
+      if (state.warehouses.some((w) => w.code.toUpperCase() === cleanCode)) {
+        return { ok: false, error: `کد اختصاری ${cleanCode} قبلاً برای انبار دیگری ثبت شده است.` };
+      }
+      const headerLabel = trimmed.startsWith('انبار ')
+        ? trimmed.replace(/^انبار\s+/, 'موجودی ')
+        : `موجودی ${trimmed}`;
       const warehouse: Warehouse = {
         id: `wh-${Date.now()}`,
         name: trimmed,
+        code: cleanCode,
+        columnHeader: headerLabel,
         isCentral: false,
         city: city?.trim() || undefined,
-        createdAt: getTodayIsoDate(),
+        createdAt: getTodayShamsiDate(),
       };
       setState((prev) => ({
         ...prev,
@@ -287,6 +344,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [currentUser, state.warehouses],
   );
 
+  // Master-List CRUD wrappers
+  const addProduct = useCallback(
+    (name: string) => {
+      try {
+        const res = addProductToCatalog(state, name);
+        setState(res.nextState);
+        return { ok: true, product: res.product };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'خطا در افزودن محصول.' };
+      }
+    },
+    [state],
+  );
+
+  const renameProduct = useCallback(
+    (oldName: string, newName: string) => {
+      try {
+        const res = renameProductInState(state, oldName, newName);
+        setState(res.nextState);
+        return { ok: true, product: res.product };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'خطا در ویرایش نام محصول.' };
+      }
+    },
+    [state],
+  );
+
+  const deleteProduct = useCallback(
+    (name: string) => {
+      try {
+        const next = deleteProductFromState(state, name);
+        setState(next);
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'خطا در حذف محصول.' };
+      }
+    },
+    [state],
+  );
+
   const addSupplier = useCallback(
     (name: string) => {
       try {
@@ -294,10 +391,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setState(res.nextState);
         return { ok: true, supplier: res.supplier };
       } catch (err) {
-        return {
-          ok: false,
-          error: err instanceof Error ? err.message : 'خطا در افزودن فروشنده.',
-        };
+        return { ok: false, error: err instanceof Error ? err.message : 'خطا در افزودن فروشنده.' };
+      }
+    },
+    [state],
+  );
+
+  const renameSupplier = useCallback(
+    (oldName: string, newName: string) => {
+      try {
+        const res = renameSupplierInState(state, oldName, newName);
+        setState(res.nextState);
+        return { ok: true, supplier: res.supplier };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'خطا در ویرایش فروشنده.' };
+      }
+    },
+    [state],
+  );
+
+  const deleteSupplier = useCallback(
+    (name: string) => {
+      try {
+        setState(deleteSupplierFromState(state, name));
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'خطا در حذف فروشنده.' };
       }
     },
     [state],
@@ -310,17 +429,77 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setState(res.nextState);
         return { ok: true, reason: res.reason };
       } catch (err) {
-        return {
-          ok: false,
-          error: err instanceof Error ? err.message : 'خطا در ثبت دلیل عودت.',
-        };
+        return { ok: false, error: err instanceof Error ? err.message : 'خطا در ثبت دلیل عودت.' };
+      }
+    },
+    [state],
+  );
+
+  const renameReturnReason = useCallback(
+    (oldReason: string, newReason: string) => {
+      try {
+        const res = renameReturnReasonInState(state, oldReason, newReason);
+        setState(res.nextState);
+        return { ok: true, reason: res.reason };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'خطا در ویرایش دلیل عودت.' };
+      }
+    },
+    [state],
+  );
+
+  const deleteReturnReason = useCallback(
+    (reason: string) => {
+      try {
+        setState(deleteReturnReasonFromState(state, reason));
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'خطا در حذف دلیل عودت.' };
+      }
+    },
+    [state],
+  );
+
+  const addUnit = useCallback(
+    (unit: string) => {
+      try {
+        const res = addUnitToState(state, unit);
+        setState(res.nextState);
+        return { ok: true, unit: res.unit };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'خطا در افزودن واحد.' };
+      }
+    },
+    [state],
+  );
+
+  const renameUnit = useCallback(
+    (oldUnit: string, newUnit: string) => {
+      try {
+        const res = renameUnitInState(state, oldUnit, newUnit);
+        setState(res.nextState);
+        return { ok: true, unit: res.unit };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'خطا در ویرایش واحد.' };
+      }
+    },
+    [state],
+  );
+
+  const deleteUnit = useCallback(
+    (unit: string) => {
+      try {
+        setState(deleteUnitFromState(state, unit));
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'خطا در حذف واحد.' };
       }
     },
     [state],
   );
 
   const addCustomer = useCallback(
-    (params: { name: string; phone: string; address: string }) => {
+    (params: { name: string; shortCode: string; phone: string; address: string }) => {
       try {
         const res = addCustomerToState(state, params);
         setState(res.nextState);
@@ -330,6 +509,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return {
           ok: false,
           error: err instanceof Error ? err.message : 'خطا در ثبت خریدار جدید.',
+        };
+      }
+    },
+    [state],
+  );
+
+  const updateCustomer = useCallback(
+    (params: { id: string; name: string; shortCode: string; phone: string; address: string }) => {
+      try {
+        const res = updateCustomerInState(state, params);
+        setState(res.nextState);
+        return { ok: true, customer: res.customer };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'خطا در ویرایش مشخصات خریدار.',
+        };
+      }
+    },
+    [state],
+  );
+
+  const deleteCustomer = useCallback(
+    (customerId: string) => {
+      try {
+        const next = deleteCustomerFromState(state, customerId);
+        setState(next);
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'خطا در حذف خریدار.',
         };
       }
     },
@@ -379,7 +590,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         role: params.role,
         assignedWarehouseIds: branchIds,
         mustChangePassword: params.mustChangePassword,
-        createdAt: getTodayIsoDate(),
+        createdAt: getTodayShamsiDate(),
       };
       setState((prev) => ({
         ...prev,
@@ -408,7 +619,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         passwordResetRequests: resolveRequestId
           ? prev.passwordResetRequests.map((r) =>
               r.id === resolveRequestId
-                ? { ...r, status: 'RESOLVED', resolvedAt: getTodayIsoDate() }
+                ? { ...r, status: 'RESOLVED', resolvedAt: getTodayShamsiDate() }
                 : r,
             )
           : prev.passwordResetRequests,
@@ -511,6 +722,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (params: {
       sourceWarehouseId: string;
       customerId?: string;
+      customerShortCode?: string;
       customerName: string;
       customerPhone?: string;
       customerAddress?: string;
@@ -665,9 +877,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [currentUser, state],
   );
 
+  const acknowledgeCustomerReturnAction = useCallback(
+    (returnDocId: string) => {
+      if (!currentUser) return { ok: false, error: 'کاربر وارد نشده است.' };
+      try {
+        const result = acknowledgeCustomerReturn(state, {
+          returnDocId,
+          user: currentUser,
+        });
+        setState(result.nextState);
+        eventBus.publish('RETURN_ACKNOWLEDGED', { returnDoc: result.returnDoc });
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'خطا در تایید مشاهده عودت.',
+        };
+      }
+    },
+    [currentUser, state],
+  );
+
   const submitCustomerOrder = useCallback(
     (params: {
       customerId?: string;
+      customerShortCode?: string;
       customerName: string;
       customerPhone: string;
       customerAddress: string;
@@ -815,9 +1049,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       changeOwnPassword,
       submitForgotPasswordRequest,
       addWarehouse,
+      addProduct,
+      renameProduct,
+      deleteProduct,
       addSupplier,
+      renameSupplier,
+      deleteSupplier,
       addReturnReason,
+      renameReturnReason,
+      deleteReturnReason,
+      addUnit,
+      renameUnit,
+      deleteUnit,
       addCustomer,
+      updateCustomer,
+      deleteCustomer,
       createUser,
       adminResetUserPassword,
       updateUserWarehouses,
@@ -830,6 +1076,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       saveSaleItemPriceAction,
       submitCustomerReturn,
       confirmReturnItemAction,
+      acknowledgeCustomerReturnAction,
       submitCustomerOrder,
       reviewCustomerOrderAction,
       deleteRejectedOrderAction,
@@ -845,9 +1092,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       changeOwnPassword,
       submitForgotPasswordRequest,
       addWarehouse,
+      addProduct,
+      renameProduct,
+      deleteProduct,
       addSupplier,
+      renameSupplier,
+      deleteSupplier,
       addReturnReason,
+      renameReturnReason,
+      deleteReturnReason,
+      addUnit,
+      renameUnit,
+      deleteUnit,
       addCustomer,
+      updateCustomer,
+      deleteCustomer,
       createUser,
       adminResetUserPassword,
       updateUserWarehouses,
@@ -860,6 +1119,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       saveSaleItemPriceAction,
       submitCustomerReturn,
       confirmReturnItemAction,
+      acknowledgeCustomerReturnAction,
       submitCustomerOrder,
       reviewCustomerOrderAction,
       deleteRejectedOrderAction,
