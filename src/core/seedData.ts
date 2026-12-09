@@ -1,50 +1,51 @@
 import type { AppState, ProductBatch, User, Warehouse } from './types';
 
-export const STATE_VERSION = 4;
+export const STATE_VERSION = 6;
 export const CENTRAL_WAREHOUSE_ID = 'wh-central';
 export const RASHT_WAREHOUSE_ID = 'wh-rasht';
 export const SARI_WAREHOUSE_ID = 'wh-sari';
 export const GOLESTAN_WAREHOUSE_ID = 'wh-golestan';
 
-// Exact 37 real products in the master catalog
+// Exact 38 canonical real products in the master catalog (strictly as provided — zero duplicates or invented products)
 export const MASTER_PRODUCT_CATALOG: string[] = [
   'Profhilo',
   'Stractura',
-  'EV',
-  'LV',
-  'SR',
-  'GP',
+  'Ev',
+  'Lv',
+  'Sv',
+  'Sr',
+  'Gp',
   'Algeness DF',
   'Algeness VL',
-  'P. Classic',
-  'P.Volume',
-  'P.Densify',
-  'P.Booster',
-  'P.Refresh',
-  'P.Hair',
-  'P.Rad',
-  'P.Shine',
-  'P.Tight',
-  'Sub',
-  'Deep',
-  'P.Fine',
+  'P.classic',
+  'P.volume',
+  'P.booster',
+  'P.refresh',
+  'P.hair',
+  'P.rad',
+  'P.shine',
+  'P.tight',
+  'Perfectha Sub',
+  'Perfectha Deep',
+  'Perfectha Fine',
   'Elansse',
-  'Ultra',
-  'Plus',
-  'Fine',
-  'Hairfiler',
-  'Natural',
-  'Blanc',
-  'Inner B',
+  'Revofil Ultra',
+  'Revofil Plus',
+  'Revofil Fine',
+  'Hairfiller',
+  'Prostrolane Natural-B',
+  'Prostrolane Blanc-B',
+  'Prostrolane Inner-B',
   'Hyafilia S',
   'Hyafilia M',
   'Hyafilia V',
   'Hyafilia I',
   'Impact',
   'Dorothy',
-  'Silhouette Soft',
+  'Silhouette Soft 12 cone',
   'Lanluma',
-  'Densift',
+  'P.densify',
+  'P.silk',
 ];
 
 export const DEFAULT_SUPPLIERS: string[] = [
@@ -58,46 +59,6 @@ export const DEFAULT_RETURN_REASONS: string[] = [
   'ایراد در محصول',
   'اتمام تاریخ مصرف',
 ];
-
-const PRODUCT_COST_MAP: Record<string, number> = {
-  Profhilo: 9800000,
-  Stractura: 12400000,
-  EV: 6200000,
-  LV: 6500000,
-  SR: 5900000,
-  GP: 6800000,
-  'Algeness DF': 8900000,
-  'Algeness VL': 9200000,
-  'P. Classic': 7100000,
-  'P.Volume': 7900000,
-  'P.Densify': 8300000,
-  'P.Booster': 7600000,
-  'P.Refresh': 6900000,
-  'P.Hair': 6400000,
-  'P.Rad': 7500000,
-  'P.Shine': 7200000,
-  'P.Tight': 7400000,
-  Sub: 5800000,
-  Deep: 5600000,
-  'P.Fine': 6700000,
-  Elansse: 14500000,
-  Ultra: 6100000,
-  Plus: 5900000,
-  Fine: 5500000,
-  Hairfiler: 6300000,
-  Natural: 5700000,
-  Blanc: 6600000,
-  'Inner B': 5200000,
-  'Hyafilia S': 4900000,
-  'Hyafilia M': 5100000,
-  'Hyafilia V': 5400000,
-  'Hyafilia I': 5300000,
-  Impact: 8400000,
-  Dorothy: 7800000,
-  'Silhouette Soft': 16200000,
-  Lanluma: 18500000,
-  Densift: 7300000,
-};
 
 // Exact 4 warehouses
 const SEED_WAREHOUSES: Warehouse[] = [
@@ -131,7 +92,7 @@ const SEED_WAREHOUSES: Warehouse[] = [
   },
 ];
 
-// Exact 4 demo accounts
+// Exact 5 demo accounts
 const SEED_USERS: User[] = [
   {
     id: 'usr-admin',
@@ -190,259 +151,191 @@ const SEED_USERS: User[] = [
   },
 ];
 
-// Exact 32 real batches for انبار ساری (unit: "عدد")
-const SARI_RAW_BATCHES: Array<{ product: string; qty: number; expiryDate: string }> = [
-  { product: 'Profhilo', qty: 73, expiryDate: '2028-02-01' },
-  { product: 'Stractura', qty: 35, expiryDate: '2028-02-01' },
-  { product: 'EV', qty: 15, expiryDate: '2027-09-01' },
-  { product: 'LV', qty: 2, expiryDate: '2027-09-01' },
-  { product: 'Stractura', qty: 5, expiryDate: '2027-04-01' },
-  { product: 'GP', qty: 3, expiryDate: '2027-03-01' },
-  { product: 'P. Classic', qty: 45, expiryDate: '2027-04-01' },
-  { product: 'P.Volume', qty: 6, expiryDate: '2027-11-01' },
-  { product: 'P.Volume', qty: 64, expiryDate: '2028-02-01' },
-  { product: 'P.Refresh', qty: 21, expiryDate: '2029-07-01' },
-  { product: 'P.Rad', qty: 3, expiryDate: '2028-07-01' },
-  { product: 'P.Rad', qty: 22, expiryDate: '2029-07-01' },
-  { product: 'P.Shine', qty: 6, expiryDate: '2028-04-01' },
-  { product: 'P.Shine', qty: 4, expiryDate: '2028-11-01' },
-  { product: 'Sub', qty: 23, expiryDate: '2027-06-01' },
-  { product: 'Sub', qty: 2, expiryDate: '2027-05-01' },
-  { product: 'Deep', qty: 27, expiryDate: '2027-05-01' },
-  { product: 'P.Fine', qty: 35, expiryDate: '2028-04-01' },
-  { product: 'Elansse', qty: 25, expiryDate: '2028-05-01' },
-  { product: 'Ultra', qty: 48, expiryDate: '2027-09-01' },
-  { product: 'Plus', qty: 33, expiryDate: '2027-04-01' },
-  { product: 'Hairfiler', qty: 44, expiryDate: '2027-04-01' },
-  { product: 'Natural', qty: 16, expiryDate: '2027-04-01' },
-  { product: 'Natural', qty: 10, expiryDate: '2027-12-01' },
-  { product: 'Blanc', qty: 7, expiryDate: '2028-05-01' },
-  { product: 'Blanc', qty: 19, expiryDate: '2028-06-01' },
-  { product: 'Inner B', qty: 1, expiryDate: '2027-03-01' },
-  { product: 'Impact', qty: 10, expiryDate: '2028-11-01' },
-  { product: 'Dorothy', qty: 14, expiryDate: '2028-08-01' },
-  { product: 'Silhouette Soft', qty: 3, expiryDate: '2027-10-01' },
-  { product: 'Lanluma', qty: 15, expiryDate: '2028-05-01' },
-  { product: 'Densift', qty: 31, expiryDate: '2029-02-01' },
+interface RawInventoryRow {
+  product: string;
+  expiryDate: string;
+  qty: number;
+}
+
+// Exact 44 real rows for انبار ساری (Total: 667)
+const SARI_RAW_ROWS: RawInventoryRow[] = [
+  { product: 'Profhilo', expiryDate: '2028-02', qty: 73 },
+  { product: 'Stractura', expiryDate: '2028-02', qty: 35 },
+  { product: 'Ev', expiryDate: '2027-09', qty: 15 },
+  { product: 'Lv', expiryDate: '2027-09', qty: 2 },
+  { product: 'Sv', expiryDate: '2027-04', qty: 5 },
+  { product: 'Sr', expiryDate: '', qty: 0 },
+  { product: 'Gp', expiryDate: '2027-03', qty: 3 },
+  { product: 'Algeness DF', expiryDate: '', qty: 0 },
+  { product: 'Algeness VL', expiryDate: '', qty: 0 },
+  { product: 'P.classic', expiryDate: '2028-04', qty: 45 },
+  { product: 'P.volume', expiryDate: '2027-11', qty: 6 },
+  { product: 'P.volume', expiryDate: '2028-02', qty: 64 },
+  { product: 'P.booster', expiryDate: '', qty: 0 },
+  { product: 'P.refresh', expiryDate: '2029-07', qty: 21 },
+  { product: 'P.hair', expiryDate: '2027-07', qty: 0 },
+  { product: 'P.rad', expiryDate: '2028-07', qty: 3 },
+  { product: 'P.rad', expiryDate: '2029-07', qty: 22 },
+  { product: 'P.shine', expiryDate: '2028-04', qty: 6 },
+  { product: 'P.shine', expiryDate: '2028-11', qty: 4 },
+  { product: 'P.tight', expiryDate: '', qty: 0 },
+  { product: 'Perfectha Sub', expiryDate: '2027-06', qty: 23 },
+  { product: 'Perfectha Sub', expiryDate: '2027-05', qty: 2 },
+  { product: 'Perfectha Deep', expiryDate: '2027-05', qty: 27 },
+  { product: 'Perfectha Fine', expiryDate: '2028-04', qty: 35 },
+  { product: 'Elansse', expiryDate: '2028-05', qty: 25 },
+  { product: 'Revofil Ultra', expiryDate: '2027-09', qty: 48 },
+  { product: 'Revofil Plus', expiryDate: '2027-04', qty: 33 },
+  { product: 'Revofil Fine', expiryDate: '2027-03', qty: 0 },
+  { product: 'Hairfiller', expiryDate: '2027-04', qty: 44 },
+  { product: 'Prostrolane Natural-B', expiryDate: '2027-04', qty: 16 },
+  { product: 'Prostrolane Natural-B', expiryDate: '2027-12', qty: 10 },
+  { product: 'Prostrolane Blanc-B', expiryDate: '2028-05', qty: 7 },
+  { product: 'Prostrolane Blanc-B', expiryDate: '2028-06', qty: 19 },
+  { product: 'Prostrolane Inner-B', expiryDate: '2027-03', qty: 1 },
+  { product: 'Hyafilia S', expiryDate: '', qty: 0 },
+  { product: 'Hyafilia M', expiryDate: '', qty: 0 },
+  { product: 'Hyafilia V', expiryDate: '', qty: 0 },
+  { product: 'Hyafilia I', expiryDate: '', qty: 0 },
+  { product: 'Impact', expiryDate: '2027-04', qty: 0 },
+  { product: 'Impact', expiryDate: '2028-11', qty: 10 },
+  { product: 'Dorothy', expiryDate: '2028-08', qty: 14 },
+  { product: 'Silhouette Soft 12 cone', expiryDate: '2027-10', qty: 3 },
+  { product: 'Lanluma', expiryDate: '2028-05', qty: 15 },
+  { product: 'P.densify', expiryDate: '2029-02', qty: 31 },
 ];
 
-const SARI_SEED_BATCHES: ProductBatch[] = SARI_RAW_BATCHES.map((item, idx) => ({
-  id: `b-sari-${String(idx + 1).padStart(2, '0')}`,
-  warehouseId: SARI_WAREHOUSE_ID,
-  productName: item.product,
-  quantity: item.qty,
-  unit: 'عدد',
-  expiryDate: item.expiryDate,
-  purchasePrice: PRODUCT_COST_MAP[item.product] ?? 6500000,
-  updatedAt: '2026-12-01',
-}));
-
-// 10 sample batches in انبار مرکزی strictly from the 37 real products
-const CENTRAL_SEED_BATCHES: ProductBatch[] = [
-  { id: 'b-cen-01', warehouseId: CENTRAL_WAREHOUSE_ID, productName: 'Profhilo', quantity: 45, unit: 'عدد', expiryDate: '2028-02-01', purchasePrice: PRODUCT_COST_MAP['Profhilo'], updatedAt: '2026-12-02' },
-  { id: 'b-cen-02', warehouseId: CENTRAL_WAREHOUSE_ID, productName: 'Stractura', quantity: 30, unit: 'عدد', expiryDate: '2028-02-01', purchasePrice: PRODUCT_COST_MAP['Stractura'], updatedAt: '2026-12-02' },
-  { id: 'b-cen-03', warehouseId: CENTRAL_WAREHOUSE_ID, productName: 'P.Volume', quantity: 40, unit: 'عدد', expiryDate: '2028-02-01', purchasePrice: PRODUCT_COST_MAP['P.Volume'], updatedAt: '2026-12-02' },
-  { id: 'b-cen-04', warehouseId: CENTRAL_WAREHOUSE_ID, productName: 'Elansse', quantity: 24, unit: 'عدد', expiryDate: '2028-05-01', purchasePrice: PRODUCT_COST_MAP['Elansse'], updatedAt: '2026-12-02' },
-  { id: 'b-cen-05', warehouseId: CENTRAL_WAREHOUSE_ID, productName: 'Lanluma', quantity: 18, unit: 'عدد', expiryDate: '2028-05-01', purchasePrice: PRODUCT_COST_MAP['Lanluma'], updatedAt: '2026-12-02' },
-  { id: 'b-cen-06', warehouseId: CENTRAL_WAREHOUSE_ID, productName: 'Dorothy', quantity: 26, unit: 'عدد', expiryDate: '2028-08-01', purchasePrice: PRODUCT_COST_MAP['Dorothy'], updatedAt: '2026-12-02' },
-  // Near-expiry batch #1 (< 4 months from 2026-12-08)
-  { id: 'b-cen-07', warehouseId: CENTRAL_WAREHOUSE_ID, productName: 'Blanc', quantity: 14, unit: 'عدد', expiryDate: '2027-02-15', purchasePrice: PRODUCT_COST_MAP['Blanc'], updatedAt: '2026-12-02' },
-  // Near-expiry batch #2 (< 4 months from 2026-12-08)
-  { id: 'b-cen-08', warehouseId: CENTRAL_WAREHOUSE_ID, productName: 'Ultra', quantity: 16, unit: 'عدد', expiryDate: '2027-03-10', purchasePrice: PRODUCT_COST_MAP['Ultra'], updatedAt: '2026-12-02' },
-  // Low-stock batch #1 (qty < 5)
-  { id: 'b-cen-09', warehouseId: CENTRAL_WAREHOUSE_ID, productName: 'GP', quantity: 3, unit: 'عدد', expiryDate: '2028-01-15', purchasePrice: PRODUCT_COST_MAP['GP'], updatedAt: '2026-12-02' },
-  // Low-stock batch #2 (qty < 5)
-  { id: 'b-cen-10', warehouseId: CENTRAL_WAREHOUSE_ID, productName: 'Inner B', quantity: 2, unit: 'عدد', expiryDate: '2027-11-01', purchasePrice: PRODUCT_COST_MAP['Inner B'], updatedAt: '2026-12-02' },
+// Exact 19 real rows for انبار رشت (Total: 185)
+const RASHT_RAW_ROWS: RawInventoryRow[] = [
+  { product: 'Profhilo', expiryDate: '2028-02', qty: 44 },
+  { product: 'Stractura', expiryDate: '2028-02', qty: 15 },
+  { product: 'Ev', expiryDate: '2027-09', qty: 2 },
+  { product: 'Lv', expiryDate: '2027-09', qty: 3 },
+  { product: 'Sv', expiryDate: '2027-04', qty: 2 },
+  { product: 'Gp', expiryDate: '2027-03', qty: 1 },
+  { product: 'P.classic', expiryDate: '2028-04', qty: 25 },
+  { product: 'P.volume', expiryDate: '2027-11', qty: 13 },
+  { product: 'P.volume', expiryDate: '2028-02', qty: 25 },
+  { product: 'P.refresh', expiryDate: '2028-11', qty: 8 },
+  { product: 'P.hair', expiryDate: '2027-07', qty: 0 },
+  { product: 'P.rad', expiryDate: '2028-07', qty: 3 },
+  { product: 'P.rad', expiryDate: '2029-07', qty: 20 },
+  { product: 'P.shine', expiryDate: '2028-04', qty: 1 },
+  { product: 'P.shine', expiryDate: '2028-11', qty: 10 },
+  { product: 'P.tight', expiryDate: '2028-07', qty: 1 },
+  { product: 'P.tight', expiryDate: '2028-11', qty: 3 },
+  { product: 'P.densify', expiryDate: '2029-02', qty: 9 },
+  { product: 'P.silk', expiryDate: '2029-01', qty: 0 },
 ];
 
-// Realistic batches in انبار رشت
-const RASHT_SEED_BATCHES: ProductBatch[] = [
-  { id: 'b-rsh-01', warehouseId: RASHT_WAREHOUSE_ID, productName: 'Profhilo', quantity: 19, unit: 'عدد', expiryDate: '2028-02-01', purchasePrice: PRODUCT_COST_MAP['Profhilo'], updatedAt: '2026-12-02' },
-  { id: 'b-rsh-02', warehouseId: RASHT_WAREHOUSE_ID, productName: 'P.Volume', quantity: 12, unit: 'عدد', expiryDate: '2028-02-01', purchasePrice: PRODUCT_COST_MAP['P.Volume'], updatedAt: '2026-12-02' },
-  { id: 'b-rsh-03', warehouseId: RASHT_WAREHOUSE_ID, productName: 'Elansse', quantity: 4, unit: 'عدد', expiryDate: '2028-05-01', purchasePrice: PRODUCT_COST_MAP['Elansse'], updatedAt: '2026-12-02' },
+// Exact 40 real rows for انبار گلستان (Total: 342)
+const GOLESTAN_RAW_ROWS: RawInventoryRow[] = [
+  { product: 'Profhilo', expiryDate: '2028-02', qty: 9 },
+  { product: 'Stractura', expiryDate: '2027-11', qty: 3 },
+  { product: 'Ev', expiryDate: '2027-09', qty: 2 },
+  { product: 'Lv', expiryDate: '2027-09', qty: 2 },
+  { product: 'Sv', expiryDate: '2027-04', qty: 2 },
+  { product: 'Gp', expiryDate: '2027-03', qty: 2 },
+  { product: 'Algeness DF', expiryDate: '', qty: 0 },
+  { product: 'Algeness VL', expiryDate: '', qty: 0 },
+  { product: 'Lanluma', expiryDate: '', qty: 0 },
+  { product: 'P.classic', expiryDate: '2028-04', qty: 14 },
+  { product: 'P.volume', expiryDate: '2027-10', qty: 24 },
+  { product: 'P.densify', expiryDate: '2029-02', qty: 15 },
+  { product: 'P.booster', expiryDate: '', qty: 0 },
+  { product: 'P.refresh', expiryDate: '2029-07', qty: 12 },
+  { product: 'P.hair', expiryDate: '', qty: 0 },
+  { product: 'P.rad', expiryDate: '2029-07', qty: 19 },
+  { product: 'P.shine', expiryDate: '2028-04', qty: 5 },
+  { product: 'P.shine', expiryDate: '2028-11', qty: 10 },
+  { product: 'P.tight', expiryDate: '2028-11', qty: 5 },
+  { product: 'Perfectha Sub', expiryDate: '2027-05-31', qty: 23 },
+  { product: 'Perfectha Fine', expiryDate: '2028-04-30', qty: 5 },
+  { product: 'Perfectha Deep', expiryDate: '2027-05-31', qty: 14 },
+  { product: 'Elansse', expiryDate: '2027-07-11', qty: 13 },
+  { product: 'Elansse', expiryDate: '2028-05', qty: 30 },
+  { product: 'Revofil Ultra', expiryDate: '2027-07-21', qty: 13 },
+  { product: 'Revofil Ultra', expiryDate: '2027-09-08', qty: 12 },
+  { product: 'Revofil Plus', expiryDate: '2027-02-10', qty: 6 },
+  { product: 'Revofil Plus', expiryDate: '2027-04-21', qty: 10 },
+  { product: 'Hairfiller', expiryDate: '2027-04-06', qty: 28 },
+  { product: 'Prostrolane Natural-B', expiryDate: '2027-04-27', qty: 17 },
+  { product: 'Prostrolane Inner-B', expiryDate: '', qty: 0 },
+  { product: 'Prostrolane Blanc-B', expiryDate: '2027-05-06', qty: 3 },
+  { product: 'Prostrolane Blanc-B', expiryDate: '2027-06-08', qty: 20 },
+  { product: 'Hyafilia S', expiryDate: '', qty: 0 },
+  { product: 'Hyafilia M', expiryDate: '', qty: 0 },
+  { product: 'Hyafilia V', expiryDate: '', qty: 0 },
+  { product: 'Hyafilia I', expiryDate: '', qty: 0 },
+  { product: 'Impact', expiryDate: '2027-04-08', qty: 15 },
+  { product: 'Dorothy', expiryDate: '2028-08-04', qty: 4 },
+  { product: 'Silhouette Soft 12 cone', expiryDate: '2027-10', qty: 5 },
 ];
 
-// Realistic batches in انبار گلستان
-const GOLESTAN_SEED_BATCHES: ProductBatch[] = [
-  { id: 'b-gol-01', warehouseId: GOLESTAN_WAREHOUSE_ID, productName: 'Profhilo', quantity: 14, unit: 'عدد', expiryDate: '2028-02-01', purchasePrice: PRODUCT_COST_MAP['Profhilo'], updatedAt: '2026-12-02' },
-  { id: 'b-gol-02', warehouseId: GOLESTAN_WAREHOUSE_ID, productName: 'Dorothy', quantity: 9, unit: 'عدد', expiryDate: '2028-08-01', purchasePrice: PRODUCT_COST_MAP['Dorothy'], updatedAt: '2026-12-02' },
-  { id: 'b-gol-03', warehouseId: GOLESTAN_WAREHOUSE_ID, productName: 'Densift', quantity: 7, unit: 'عدد', expiryDate: '2029-02-01', purchasePrice: PRODUCT_COST_MAP['Densift'], updatedAt: '2026-12-02' },
-];
+function buildWarehouseBatches(
+  warehouseId: string,
+  prefix: string,
+  rows: RawInventoryRow[],
+): ProductBatch[] {
+  return rows.map((row, idx) => ({
+    id: `${prefix}-${String(idx + 1).padStart(2, '0')}`,
+    warehouseId,
+    productName: row.product,
+    quantity: row.qty,
+    unit: 'عدد',
+    expiryDate: row.expiryDate,
+    purchasePrice: 0,
+    updatedAt: '2026-12-09',
+  }));
+}
 
+const SARI_SEED_BATCHES: ProductBatch[] = buildWarehouseBatches(
+  SARI_WAREHOUSE_ID,
+  'b-sari',
+  SARI_RAW_ROWS,
+);
+const RASHT_SEED_BATCHES: ProductBatch[] = buildWarehouseBatches(
+  RASHT_WAREHOUSE_ID,
+  'b-rsh',
+  RASHT_RAW_ROWS,
+);
+const GOLESTAN_SEED_BATCHES: ProductBatch[] = buildWarehouseBatches(
+  GOLESTAN_WAREHOUSE_ID,
+  'b-gol',
+  GOLESTAN_RAW_ROWS,
+);
+
+/**
+ * Clean v6 seed state:
+ * - انبار مرکزی starts completely EMPTY (0 batches)
+ * - Exact 38 canonical products unified across all warehouses
+ * - Only the exact real inventory lists for Sari (44 rows / 667), Rasht (19 rows / 185), Golestan (40 rows / 342)
+ * - Zero demo orders, zero demo transfers, zero demo invoices, zero demo returns, zero demo customers, zero demo checks
+ */
 export function createInitialSeedState(): AppState {
   return {
     version: STATE_VERSION,
     warehouses: SEED_WAREHOUSES,
     users: SEED_USERS,
+    customers: [],
     productCatalog: [...MASTER_PRODUCT_CATALOG],
     suppliers: [...DEFAULT_SUPPLIERS],
     returnReasons: [...DEFAULT_RETURN_REASONS],
     batches: [
-      ...CENTRAL_SEED_BATCHES,
-      ...RASHT_SEED_BATCHES,
       ...SARI_SEED_BATCHES,
+      ...RASHT_SEED_BATCHES,
       ...GOLESTAN_SEED_BATCHES,
     ],
-    stockInRecords: [
-      {
-        id: 'sin-001',
-        warehouseId: CENTRAL_WAREHOUSE_ID,
-        entryDate: '2026-12-02',
-        source: 'OTHER_SELLERS',
-        supplierName: DEFAULT_SUPPLIERS[0],
-        productName: 'Profhilo',
-        quantity: 45,
-        unit: 'عدد',
-        expiryDate: '2028-02-01',
-        purchasePrice: PRODUCT_COST_MAP['Profhilo'],
-        createdByUserId: 'usr-admin',
-        createdByName: 'مدیر کل هولدینگ',
-        createdAt: '2026-12-02T09:15:00Z',
-      },
-    ],
-    // 1 Pending Transfer Voucher from انبار مرکزی to انبار ساری
-    transferVouchers: [
-      {
-        id: 'trf-seed-001',
-        documentNumber: 'HV-1405-1001',
-        date: '2026-12-07',
-        sourceWarehouseId: CENTRAL_WAREHOUSE_ID,
-        destinationWarehouseId: SARI_WAREHOUSE_ID,
-        status: 'PENDING',
-        note: 'تکمیل موجودی هفتگی شعبه ساری',
-        createdByUserId: 'usr-admin',
-        createdByName: 'مدیر کل هولدینگ',
-        createdAt: '2026-12-07T10:00:00Z',
-        items: [
-          {
-            id: 'trf-item-001',
-            sourceBatchId: 'b-cen-01',
-            productName: 'Profhilo',
-            unit: 'عدد',
-            expiryDate: '2028-02-01',
-            quantity: 5,
-            unitPurchasePrice: PRODUCT_COST_MAP['Profhilo'],
-            confirmed: false,
-          },
-          {
-            id: 'trf-item-002',
-            sourceBatchId: 'b-cen-02',
-            productName: 'Stractura',
-            unit: 'عدد',
-            expiryDate: '2028-02-01',
-            quantity: 4,
-            unitPurchasePrice: PRODUCT_COST_MAP['Stractura'],
-            confirmed: false,
-          },
-        ],
-      },
-    ],
-    // 2 Already-Delivered Sales Invoices (ready for Customer Return lookup & P&L)
-    salesInvoices: [
-      {
-        id: 'inv-seed-001',
-        documentNumber: 'FA-1405-2001',
-        date: '2026-12-04',
-        sourceWarehouseId: CENTRAL_WAREHOUSE_ID,
-        customerName: 'کلینیک تخصصی پوست و مو آرامیس',
-        status: 'COMPLETED',
-        createdByUserId: 'usr-admin',
-        createdByName: 'مدیر کل هولدینگ',
-        createdByRole: 'ADMIN',
-        createdAt: '2026-12-04T14:20:00Z',
-        items: [
-          {
-            id: 'inv-item-001',
-            sourceBatchId: 'b-cen-01',
-            productName: 'Profhilo',
-            unit: 'عدد',
-            expiryDate: '2028-02-01',
-            quantity: 6,
-            returnedQty: 0,
-            unitPurchasePrice: PRODUCT_COST_MAP['Profhilo'],
-            salePrice: 12100000,
-            delivered: true,
-            deliveredAt: '2026-12-04',
-            deliveredByName: 'مدیر کل هولدینگ',
-          },
-          {
-            id: 'inv-item-002',
-            sourceBatchId: 'b-cen-03',
-            productName: 'P.Volume',
-            unit: 'عدد',
-            expiryDate: '2028-02-01',
-            quantity: 8,
-            returnedQty: 0,
-            unitPurchasePrice: PRODUCT_COST_MAP['P.Volume'],
-            salePrice: 9650000,
-            delivered: true,
-            deliveredAt: '2026-12-04',
-            deliveredByName: 'مدیر کل هولدینگ',
-          },
-        ],
-      },
-      {
-        id: 'inv-seed-002',
-        documentNumber: 'FA-1405-2002',
-        date: '2026-12-06',
-        sourceWarehouseId: SARI_WAREHOUSE_ID,
-        customerName: 'دکتر مریم کریمی - مطب ساری',
-        status: 'COMPLETED',
-        createdByUserId: 'usr-sari',
-        createdByName: 'مسئول انبار ساری',
-        createdByRole: 'BRANCH_USER',
-        createdAt: '2026-12-06T16:10:00Z',
-        items: [
-          {
-            id: 'inv-item-003',
-            sourceBatchId: 'b-sari-02',
-            productName: 'Stractura',
-            unit: 'عدد',
-            expiryDate: '2028-02-01',
-            quantity: 3,
-            returnedQty: 0,
-            unitPurchasePrice: PRODUCT_COST_MAP['Stractura'],
-            salePrice: null, // Pending admin inline sale price entry
-            delivered: true,
-            deliveredAt: '2026-12-06',
-            deliveredByName: 'مسئول انبار ساری',
-          },
-        ],
-      },
-    ],
+    stockInRecords: [],
+    transferVouchers: [],
+    salesInvoices: [],
     customerReturns: [],
-    // 1 Sample Pending Marketer Order routed to Admin Central Cartable
-    customerOrders: [
-      {
-        id: 'ord-seed-001',
-        orderNumber: 'ORD-1405-1001',
-        date: '2026-12-08',
-        customerName: 'کلینیک تخصصی زیبایی نیلوفر',
-        status: 'PENDING_REVIEW',
-        createdByUserId: 'usr-marketer',
-        createdByName: 'بازاریاب فروش',
-        createdByRole: 'MARKETER',
-        createdAt: '2026-12-08T11:30:00Z',
-        items: [
-          {
-            id: 'ord-item-001',
-            productName: 'Profhilo',
-            requestedQty: 4,
-            status: 'PENDING',
-          },
-          {
-            id: 'ord-item-002',
-            productName: 'Stractura',
-            requestedQty: 3,
-            status: 'PENDING',
-          },
-        ],
-      },
-    ],
+    customerOrders: [],
+    checksDocs: [],
     passwordResetRequests: [],
-    voucherSeq: 1002,
-    invoiceSeq: 2003,
+    voucherSeq: 1001,
+    invoiceSeq: 2001,
     returnSeq: 3001,
-    orderSeq: 1002,
+    orderSeq: 1001,
   };
 }

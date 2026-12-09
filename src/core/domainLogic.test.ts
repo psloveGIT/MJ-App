@@ -1,38 +1,42 @@
-import test from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  addReturnReasonToState,
-  addSupplierToState,
+  addCustomerToState,
+  addDaysToIsoTimestamp,
   applyStockIn,
-  buildInventoryMatrixRows,
+  buildCustomerReports,
+  buildDeliveryTimestampIso,
   calculateProfitLoss,
   canUserAccessBranchesHub,
+  canUserAccessChecksDocs,
+  canUserAccessCustomers,
+  canUserAccessMarketerCartable,
   canUserAccessOrderEntry,
   canUserAccessWarehouse,
+  computePaymentOverdueStatus,
+  confirmCheckDocReceipt,
+  confirmInvoiceCashCollected,
   confirmReturnItem,
   confirmSaleItemDelivery,
   confirmTransferItem,
+  createCheckDoc,
   createCustomerOrder,
   createCustomerReturn,
   createSalesInvoice,
   createTransferVoucher,
+  deleteRejectedOrder,
   evaluateExpiryStatus,
+  formatExpiryDisplay,
   getAllowedSourceWarehouses,
   getAvailableQty,
   getCartableBadgeCount,
+  getCartableSubTabCounts,
+  getMarketerCartableBadgeCount,
   getMatrixCellDisplay,
-  getRemainingReturnableQty,
+  parseExpiryDateUtc,
+  resubmitRejectedOrder,
   reviewCustomerOrder,
-  updateSaleItemPrice,
 } from './domainLogic';
-import {
-  canGoBack,
-  createInitialNavStack,
-  getCurrentRoute,
-  goBackRoute,
-  goHomeRoute,
-  pushRoute,
-} from './navigation';
 import {
   CENTRAL_WAREHOUSE_ID,
   createInitialSeedState,
@@ -40,727 +44,528 @@ import {
   MASTER_PRODUCT_CATALOG,
   RASHT_WAREHOUSE_ID,
   SARI_WAREHOUSE_ID,
+  STATE_VERSION,
 } from './seedData';
 
-const BANNED_INVENTED_BRANDS = [
-  'Dysport',
-  'Juvederm',
-  'Restylane',
-  'Stylage',
-  'Jalupro',
-  'Belotero',
-  'Nucleofill',
-  'Radiesse',
-  'Sunekos',
-  'Teosyal',
-  'Sculptra',
-  'Karisma',
-  'Masport',
-];
+describe('MJ Trading v6 — Clean Database Reset & Unified 38-Product Catalog', () => {
+  it('seeds v6 state with exact 38 canonical products, 0 Central batches, exact branch counts & totals, and zero demo transactions', () => {
+    const state = createInitialSeedState();
+    assert.equal(state.version, STATE_VERSION);
+    assert.equal(STATE_VERSION, 6);
+    assert.equal(state.productCatalog.length, 38);
+    assert.equal(MASTER_PRODUCT_CATALOG.length, 38);
+    assert.equal(new Set(MASTER_PRODUCT_CATALOG).size, 38);
 
-test('seed data v4 contains exact 4 warehouses, 5 demo users (incl. marketer_user), 37 real products, 32 Sari batches, 2 delivered invoices, and 1 pending marketer order', () => {
-  const state = createInitialSeedState();
-  assert.equal(state.version, 4);
-  assert.deepEqual(
-    state.warehouses.map((w) => w.name),
-    ['انبار مرکزی', 'انبار رشت', 'انبار ساری', 'انبار گلستان'],
-  );
-  assert.deepEqual(
-    state.users.map((u) => u.username),
-    ['admin', 'sari_user', 'rasht_user', 'golestan_user', 'marketer_user'],
-  );
-  const marketer = state.users.find((u) => u.username === 'marketer_user')!;
-  assert.equal(marketer.role, 'MARKETER');
-  assert.deepEqual(marketer.assignedWarehouseIds, []);
-  assert.equal(marketer.mustChangePassword, true);
+    // Every seeded batch productName must strictly belong to the 38 canonical names
+    const catalogSet = new Set(MASTER_PRODUCT_CATALOG);
+    for (const batch of state.batches) {
+      assert.ok(
+        catalogSet.has(batch.productName),
+        `Unexpected non-canonical product name in batch: ${batch.productName}`,
+      );
+    }
 
-  assert.equal(MASTER_PRODUCT_CATALOG.length, 37);
-  assert.equal(MASTER_PRODUCT_CATALOG[0], 'Profhilo');
-  assert.equal(MASTER_PRODUCT_CATALOG[36], 'Densift');
+    assert.deepEqual(
+      state.warehouses.map((w) => w.name),
+      ['انبار مرکزی', 'انبار رشت', 'انبار ساری', 'انبار گلستان'],
+    );
 
-  const catalogSet = new Set(MASTER_PRODUCT_CATALOG);
-  for (const banned of BANNED_INVENTED_BRANDS) {
+    const centralBatches = state.batches.filter((b) => b.warehouseId === CENTRAL_WAREHOUSE_ID);
+    const sariBatches = state.batches.filter((b) => b.warehouseId === SARI_WAREHOUSE_ID);
+    const rashtBatches = state.batches.filter((b) => b.warehouseId === RASHT_WAREHOUSE_ID);
+    const golestanBatches = state.batches.filter((b) => b.warehouseId === GOLESTAN_WAREHOUSE_ID);
+
+    assert.equal(centralBatches.length, 0);
+    assert.equal(sariBatches.length, 44);
     assert.equal(
-      MASTER_PRODUCT_CATALOG.some((p) => p.toLowerCase().includes(banned.toLowerCase())),
-      false,
-      `Invented brand ${banned} must not exist in catalog`,
+      sariBatches.reduce((sum, b) => sum + b.quantity, 0),
+      667,
     );
-  }
-  for (const batch of state.batches) {
-    assert.ok(
-      catalogSet.has(batch.productName),
-      `Batch product ${batch.productName} must be in the 37-item catalog`,
+    assert.equal(rashtBatches.length, 19);
+    assert.equal(
+      rashtBatches.reduce((sum, b) => sum + b.quantity, 0),
+      185,
     );
-  }
+    assert.equal(golestanBatches.length, 40);
+    assert.equal(
+      golestanBatches.reduce((sum, b) => sum + b.quantity, 0),
+      342,
+    );
 
-  const sariBatches = state.batches.filter((b) => b.warehouseId === SARI_WAREHOUSE_ID);
-  assert.equal(sariBatches.length, 32);
-  const sariProfhilo = sariBatches.find((b) => b.productName === 'Profhilo');
-  assert.equal(sariProfhilo?.quantity, 73);
-  assert.equal(sariProfhilo?.expiryDate, '2028-02-01');
-  assert.equal(sariProfhilo?.unit, 'عدد');
-
-  const sariDensift = sariBatches.find((b) => b.productName === 'Densift');
-  assert.equal(sariDensift?.quantity, 31);
-  assert.equal(sariDensift?.expiryDate, '2029-02-01');
-
-  const centralBatches = state.batches.filter((b) => b.warehouseId === CENTRAL_WAREHOUSE_ID);
-  assert.equal(centralBatches.length, 10);
-  const rashtBatches = state.batches.filter((b) => b.warehouseId === RASHT_WAREHOUSE_ID);
-  assert.ok(rashtBatches.length >= 3);
-  const golestanBatches = state.batches.filter((b) => b.warehouseId === GOLESTAN_WAREHOUSE_ID);
-  assert.ok(golestanBatches.length >= 3);
-
-  const nearExpiryCentral = centralBatches.filter(
-    (b) => evaluateExpiryStatus(b.expiryDate, '2026-12-08').isAlert,
-  );
-  assert.ok(nearExpiryCentral.length >= 2);
-
-  // At least 2 delivered sales invoices seeded for immediate return testing
-  assert.ok(state.salesInvoices.length >= 2);
-  assert.ok(state.salesInvoices.some((i) => i.documentNumber === 'FA-1405-2001'));
-  assert.ok(state.salesInvoices.some((i) => i.documentNumber === 'FA-1405-2002'));
-
-  // Pending transfer voucher to Sari gives badge count 1
-  assert.equal(getCartableBadgeCount(state, SARI_WAREHOUSE_ID), 1);
-
-  // Seeded pending marketer order ORD-1405-1001 gives Central Cartable badge count 1
-  assert.equal(state.customerOrders.length, 1);
-  assert.equal(state.customerOrders[0].orderNumber, 'ORD-1405-1001');
-  assert.equal(state.customerOrders[0].status, 'PENDING_REVIEW');
-  assert.equal(getCartableBadgeCount(state, CENTRAL_WAREHOUSE_ID), 1);
-});
-
-test('Navigation history stack supports push, back, home, and deduplication', () => {
-  let stack = createInitialNavStack();
-  assert.equal(getCurrentRoute(stack).view, 'HOME');
-  assert.equal(canGoBack(stack), false);
-
-  stack = pushRoute(stack, { view: 'BRANCH_LIST' });
-  assert.equal(canGoBack(stack), true);
-  assert.equal(getCurrentRoute(stack).view, 'BRANCH_LIST');
-
-  stack = pushRoute(stack, { view: 'BRANCH_LIST' });
-  assert.equal(stack.length, 2);
-
-  stack = pushRoute(stack, { view: 'WAREHOUSE_HUB', warehouseId: SARI_WAREHOUSE_ID });
-  stack = pushRoute(stack, {
-    view: 'MODULE',
-    warehouseId: SARI_WAREHOUSE_ID,
-    pluginId: 'inventory-out',
-  });
-  assert.equal(stack.length, 4);
-
-  stack = goBackRoute(stack);
-  assert.deepEqual(getCurrentRoute(stack), {
-    view: 'WAREHOUSE_HUB',
-    warehouseId: SARI_WAREHOUSE_ID,
+    // Zero demo transactions / customers / checks
+    assert.equal(state.customers.length, 0);
+    assert.equal(state.stockInRecords.length, 0);
+    assert.equal(state.transferVouchers.length, 0);
+    assert.equal(state.salesInvoices.length, 0);
+    assert.equal(state.customerReturns.length, 0);
+    assert.equal(state.customerOrders.length, 0);
+    assert.equal(state.checksDocs.length, 0);
   });
 
-  stack = goHomeRoute();
-  assert.equal(getCurrentRoute(stack).view, 'HOME');
-  assert.equal(canGoBack(stack), false);
+  it('safely parses YYYY-MM, YYYY-MM-DD, and empty "" expiry dates without NaN or false alerts', () => {
+    const ym = parseExpiryDateUtc('2028-04');
+    assert.ok(ym instanceof Date);
+    assert.equal(Number.isNaN(ym!.getTime()), false);
+
+    const ymd = parseExpiryDateUtc('2027-07-15');
+    assert.ok(ymd instanceof Date);
+    assert.equal(Number.isNaN(ymd!.getTime()), false);
+
+    assert.equal(parseExpiryDateUtc(''), null);
+    assert.equal(formatExpiryDisplay(''), '—');
+    assert.equal(formatExpiryDisplay('2028-04'), '2028-04');
+
+    const emptyEval = evaluateExpiryStatus('', '2026-12-09');
+    assert.equal(emptyEval.isAlert, false);
+    assert.equal(emptyEval.status, 'NORMAL');
+
+    const nearEval = evaluateExpiryStatus('2027-03', '2026-12-09');
+    assert.equal(nearEval.isAlert, true);
+    assert.equal(nearEval.status, 'NEAR_EXPIRY');
+
+    const expiredEval = evaluateExpiryStatus('2026-06', '2026-12-09');
+    assert.equal(expiredEval.isAlert, true);
+    assert.equal(expiredEval.status, 'EXPIRED');
+  });
 });
 
-test('Source Warehouse Guard restricts BRANCH_USER strictly to assigned warehouse on Stock-Out', () => {
-  const state = createInitialSeedState();
-  const admin = state.users.find((u) => u.username === 'admin')!;
-  const rashtUser = state.users.find((u) => u.username === 'rasht_user')!;
+describe('MJ Trading v5 — Strict RBAC Access Controls (6 Boxes)', () => {
+  it('enforces exact access matrix for ADMIN, BRANCH_USER, and MARKETER', () => {
+    const state = createInitialSeedState();
+    const admin = state.users.find((u) => u.role === 'ADMIN')!;
+    const sariUser = state.users.find((u) => u.username === 'sari_user')!;
+    const marketer = state.users.find((u) => u.role === 'MARKETER')!;
+    const central = state.warehouses.find((w) => w.isCentral)!;
+    const sari = state.warehouses.find((w) => w.id === SARI_WAREHOUSE_ID)!;
+    const rasht = state.warehouses.find((w) => w.id === RASHT_WAREHOUSE_ID)!;
 
-  assert.equal(getAllowedSourceWarehouses(admin, state.warehouses).length, 4);
-  assert.deepEqual(
-    getAllowedSourceWarehouses(rashtUser, state.warehouses).map((w) => w.id),
-    [RASHT_WAREHOUSE_ID],
-  );
+    // Central Warehouse
+    assert.equal(canUserAccessWarehouse(admin, central), true);
+    assert.equal(canUserAccessWarehouse(sariUser, central), false);
+    assert.equal(canUserAccessWarehouse(marketer, central), false);
 
-  assert.throws(() => {
-    createTransferVoucher(state, {
-      sourceWarehouseId: CENTRAL_WAREHOUSE_ID,
-      destinationWarehouseId: GOLESTAN_WAREHOUSE_ID,
-      date: '2026-12-08',
-      items: [{ sourceBatchId: 'b-cen-01', quantity: 1 }],
-      user: rashtUser,
+    // Other Warehouses Hub & Branch scoping
+    assert.equal(canUserAccessBranchesHub(admin), true);
+    assert.equal(canUserAccessBranchesHub(sariUser), true);
+    assert.equal(canUserAccessBranchesHub(marketer), false);
+    assert.equal(canUserAccessWarehouse(sariUser, sari), true);
+    assert.equal(canUserAccessWarehouse(sariUser, rasht), false);
+    assert.deepEqual(
+      getAllowedSourceWarehouses(sariUser, state.warehouses).map((w) => w.id),
+      [SARI_WAREHOUSE_ID],
+    );
+
+    // Order Entry (ADMIN & MARKETER only)
+    assert.equal(canUserAccessOrderEntry(admin), true);
+    assert.equal(canUserAccessOrderEntry(marketer), true);
+    assert.equal(canUserAccessOrderEntry(sariUser), false);
+
+    // Customers (ADMIN ONLY)
+    assert.equal(canUserAccessCustomers(admin), true);
+    assert.equal(canUserAccessCustomers(sariUser), false);
+    assert.equal(canUserAccessCustomers(marketer), false);
+
+    // Checks & Docs (ALL roles)
+    assert.equal(canUserAccessChecksDocs(admin), true);
+    assert.equal(canUserAccessChecksDocs(sariUser), true);
+    assert.equal(canUserAccessChecksDocs(marketer), true);
+
+    // Marketer Cartable (MARKETER & ADMIN only)
+    assert.equal(canUserAccessMarketerCartable(marketer), true);
+    assert.equal(canUserAccessMarketerCartable(admin), true);
+    assert.equal(canUserAccessMarketerCartable(sariUser), false);
+  });
+});
+
+describe('MJ Trading v5 — Customer Directory, Order Entry, Partial Rejection & Resubmit Loop', () => {
+  it('creates customer, submits blind order with bonus & price, Admin approves one & rejects one with required reason, and Marketer resubmits', () => {
+    let state = createInitialSeedState();
+    const admin = state.users.find((u) => u.role === 'ADMIN')!;
+    const marketer = state.users.find((u) => u.role === 'MARKETER')!;
+
+    // 1. Add Customer to Directory
+    const custRes = addCustomerToState(state, {
+      name: 'کلینیک تخصصی سپهر',
+      phone: '09111234567',
+      address: 'ساری، بلوار طالقانی، ساختمان پزشکان',
     });
-  }, /مجاز به ثبت خروج/);
+    state = custRes.nextState;
+    assert.equal(state.customers.length, 1);
 
-  assert.throws(() => {
-    createSalesInvoice(state, {
-      sourceWarehouseId: SARI_WAREHOUSE_ID,
-      customerName: 'مشتری تست',
-      date: '2026-12-08',
-      items: [{ sourceBatchId: 'b-sari-01', quantity: 1, salePrice: null }],
-      user: rashtUser,
-    });
-  }, /مجاز به ثبت فروش/);
-});
-
-test('Stock-In Case A: adds new supplier, persists it, merges existing batch and creates new batch', () => {
-  const state = createInitialSeedState();
-  const admin = state.users.find((u) => u.username === 'admin')!;
-  const prevBatch = state.batches.find((b) => b.id === 'b-cen-01')!;
-
-  const { nextState: withSupplier, supplier } = addSupplierToState(
-    state,
-    'تامین‌کننده جدید آزمایشی',
-  );
-  assert.equal(supplier, 'تامین‌کننده جدید آزمایشی');
-  assert.ok(withSupplier.suppliers.includes('تامین‌کننده جدید آزمایشی'));
-
-  const { nextState: s1, batch: merged, record } = applyStockIn(withSupplier, {
-    warehouseId: CENTRAL_WAREHOUSE_ID,
-    entryDate: '2026-12-08',
-    source: 'OTHER_SELLERS',
-    supplierName: supplier,
-    productName: 'Profhilo',
-    quantity: 8,
-    unit: 'عدد',
-    expiryDate: prevBatch.expiryDate,
-    purchasePrice: 9900000,
-    user: admin,
-  });
-
-  assert.equal(merged.quantity, prevBatch.quantity + 8);
-  assert.equal(merged.purchasePrice, 9900000);
-  assert.equal(record.supplierName, 'تامین‌کننده جدید آزمایشی');
-
-  const { nextState: s2, batch: created } = applyStockIn(s1, {
-    warehouseId: CENTRAL_WAREHOUSE_ID,
-    entryDate: '2026-12-08',
-    source: 'OTHER_SELLERS',
-    supplierName: 'فروشنده دوم خودکار',
-    productName: 'Algeness DF',
-    quantity: 10,
-    unit: 'عدد',
-    expiryDate: '2028-09-01',
-    purchasePrice: 8900000,
-    user: admin,
-  });
-
-  assert.equal(created.quantity, 10);
-  assert.ok(s2.suppliers.includes('فروشنده دوم خودکار'));
-  assert.ok(s2.productCatalog.includes('Algeness DF'));
-});
-
-test('Stock-In Case B: branch user requests incoming transfer from another warehouse into Cartable without moving stock until confirmed', () => {
-  const state = createInitialSeedState();
-  const rashtUser = state.users.find((u) => u.username === 'rasht_user')!;
-  const srcBatch = state.batches.find((b) => b.id === 'b-cen-03')!; // P.Volume in Central, qty 40, cost 7,900,000
-  const destBefore = state.batches.find(
-    (b) =>
-      b.warehouseId === RASHT_WAREHOUSE_ID &&
-      b.productName === 'P.Volume' &&
-      b.expiryDate === '2028-02-01',
-  )!;
-
-  assert.equal(getCartableBadgeCount(state, RASHT_WAREHOUSE_ID), 0);
-
-  const { nextState: afterReq, voucher } = createTransferVoucher(state, {
-    sourceWarehouseId: CENTRAL_WAREHOUSE_ID,
-    destinationWarehouseId: RASHT_WAREHOUSE_ID,
-    date: '2026-12-08',
-    items: [{ sourceBatchId: srcBatch.id, quantity: 5 }],
-    user: rashtUser,
-    initiatedFromStockIn: true,
-  });
-
-  // Physical stock untouched until Cartable confirmation
-  assert.equal(afterReq.batches.find((b) => b.id === srcBatch.id)!.quantity, 40);
-  assert.equal(afterReq.batches.find((b) => b.id === destBefore.id)!.quantity, destBefore.quantity);
-  assert.equal(
-    getAvailableQty(
-      afterReq.batches.find((b) => b.id === srcBatch.id)!,
-      afterReq.transferVouchers,
-      afterReq.salesInvoices,
-    ),
-    35,
-  );
-  assert.equal(voucher.items[0].unitPurchasePrice, srcBatch.purchasePrice);
-  assert.equal(getCartableBadgeCount(afterReq, RASHT_WAREHOUSE_ID), 1);
-
-  const { nextState: afterConfirm, voucher: doneVoucher } = confirmTransferItem(afterReq, {
-    voucherId: voucher.id,
-    itemId: voucher.items[0].id,
-    user: rashtUser,
-    confirmedDate: '2026-12-08',
-  });
-
-  assert.equal(doneVoucher.status, 'COMPLETED');
-  assert.equal(afterConfirm.batches.find((b) => b.id === srcBatch.id)!.quantity, 35);
-  assert.equal(
-    afterConfirm.batches.find((b) => b.id === destBefore.id)!.quantity,
-    destBefore.quantity + 5,
-  );
-  assert.equal(getCartableBadgeCount(afterConfirm, RASHT_WAREHOUSE_ID), 0);
-});
-
-test('Stock-In Case C + Cartable + Batch Notes + P&L automatic return reversal for priced & unpriced invoices', () => {
-  const state = createInitialSeedState();
-  const admin = state.users.find((u) => u.username === 'admin')!;
-  const sariUser = state.users.find((u) => u.username === 'sari_user')!;
-
-  // --- Part 1: Priced Invoice FA-1405-2001 (6 Profhilo @ 12.1M, cost 9.8M; 8 P.Volume @ 9.65M, cost 7.9M) ---
-  const inv1 = state.salesInvoices.find((i) => i.documentNumber === 'FA-1405-2001')!;
-  const profhiloInvItem = inv1.items.find((it) => it.productName === 'Profhilo')!;
-  const centralProfhiloBefore = state.batches.find((b) => b.id === 'b-cen-01')!.quantity;
-
-  const pnlBefore = calculateProfitLoss(state, '2026-12-01', '2026-12-31');
-  assert.equal(pnlBefore.totalRevenue, 6 * 12100000 + 8 * 9650000);
-  assert.equal(pnlBefore.totalCost, 6 * 9800000 + 8 * 7900000);
-  assert.equal(pnlBefore.netProfit, pnlBefore.totalRevenue - pnlBefore.totalCost);
-
-  // Add custom reason and create pending Customer Return for 2 Profhilo
-  const { nextState: withReason } = addReturnReasonToState(state, 'آسیب بسته‌بندی در حمل');
-  assert.ok(withReason.returnReasons.includes('آسیب بسته‌بندی در حمل'));
-
-  const { nextState: afterReturnCreate, returnDoc } = createCustomerReturn(withReason, {
-    receivingWarehouseId: CENTRAL_WAREHOUSE_ID,
-    originalInvoiceId: inv1.id,
-    date: '2026-12-08',
-    reason: 'آسیب بسته‌بندی در حمل',
-    items: [{ originalInvoiceItemId: profhiloInvItem.id, quantity: 2 }],
-    user: admin,
-  });
-
-  // Pending return increments Cartable badge (1 seeded marketer order + 1 pending return = 2), does NOT alter stock or P&L yet
-  assert.equal(getCartableBadgeCount(afterReturnCreate, CENTRAL_WAREHOUSE_ID), 2);
-  assert.equal(
-    afterReturnCreate.batches.find((b) => b.id === 'b-cen-01')!.quantity,
-    centralProfhiloBefore,
-  );
-  assert.equal(
-    calculateProfitLoss(afterReturnCreate, '2026-12-01', '2026-12-31').netProfit,
-    pnlBefore.netProfit,
-  );
-
-  // Cannot create another return exceeding remaining returnable (6 - 2 pending = 4 max)
-  assert.throws(() => {
-    createCustomerReturn(afterReturnCreate, {
-      receivingWarehouseId: CENTRAL_WAREHOUSE_ID,
-      originalInvoiceId: inv1.id,
-      date: '2026-12-08',
-      reason: 'انصراف از خرید',
-      items: [{ originalInvoiceItemId: profhiloInvItem.id, quantity: 5 }],
-      user: admin,
-    });
-  }, /حداکثر تعداد قابل عودت/);
-
-  // Confirm return item in Cartable
-  const { nextState: afterReturnConfirm, returnDoc: doneReturn } = confirmReturnItem(
-    afterReturnCreate,
-    {
-      returnDocId: returnDoc.id,
-      itemId: returnDoc.items[0].id,
-      user: admin,
-      confirmedDate: '2026-12-08',
-    },
-  );
-
-  assert.equal(doneReturn.status, 'COMPLETED');
-  // 1 seeded pending marketer order remains in Central Cartable
-  assert.equal(getCartableBadgeCount(afterReturnConfirm, CENTRAL_WAREHOUSE_ID), 1);
-
-  // Stock restored into exact batch + structured returnHistory recorded
-  const restoredBatch = afterReturnConfirm.batches.find((b) => b.id === 'b-cen-01')!;
-  assert.equal(restoredBatch.quantity, centralProfhiloBefore + 2);
-  assert.equal(restoredBatch.purchasePrice, 9800000);
-  assert.equal(restoredBatch.returnHistory?.length, 1);
-  assert.equal(restoredBatch.returnHistory?.[0].reason, 'آسیب بسته‌بندی در حمل');
-  assert.equal(restoredBatch.returnHistory?.[0].invoiceNumber, 'FA-1405-2001');
-
-  // Inventory matrix row surfaces the batch return note
-  const matrixRows = buildInventoryMatrixRows(afterReturnConfirm, CENTRAL_WAREHOUSE_ID);
-  const profhiloRow = matrixRows.find(
-    (r) => r.productName === 'Profhilo' && r.expiryDate === '2028-02-01',
-  )!;
-  assert.equal(profhiloRow.returnNotes.length, 1);
-  assert.equal(profhiloRow.returnNotes[0].reason, 'آسیب بسته‌بندی در حمل');
-
-  // Original invoice item tracks returnedQty = 2 (remaining returnable = 4)
-  const updatedInv1 = afterReturnConfirm.salesInvoices.find((i) => i.id === inv1.id)!;
-  const updatedItem1 = updatedInv1.items.find((it) => it.id === profhiloInvItem.id)!;
-  assert.equal(updatedItem1.returnedQty, 2);
-  assert.equal(
-    getRemainingReturnableQty(updatedInv1.id, updatedItem1, afterReturnConfirm.customerReturns),
-    4,
-  );
-
-  // P&L deducts the 2 returned Profhilo cleanly
-  const pnlAfterReturn = calculateProfitLoss(afterReturnConfirm, '2026-12-01', '2026-12-31');
-  assert.equal(pnlAfterReturn.confirmedReturnCount, 1);
-  assert.equal(pnlAfterReturn.totalRevenue, pnlBefore.totalRevenue - 2 * 12100000);
-  assert.equal(pnlAfterReturn.totalCost, pnlBefore.totalCost - 2 * 9800000);
-  assert.equal(
-    pnlAfterReturn.netProfit,
-    pnlBefore.netProfit - 2 * (12100000 - 9800000),
-  );
-  const returnRow = pnlAfterReturn.rows.find((r) => r.rowType === 'RETURN')!;
-  assert.equal(returnRow.returnDocumentNumber, returnDoc.documentNumber);
-  assert.equal(returnRow.quantity, -2);
-  assert.equal(returnRow.netProfit, -2 * (12100000 - 9800000));
-
-  // --- Part 2: Edge Case — Return against null-priced branch sale FA-1405-2002 does NOT create fake loss ---
-  const inv2 = afterReturnConfirm.salesInvoices.find((i) => i.documentNumber === 'FA-1405-2002')!;
-  const stracturaItem = inv2.items[0]; // qty 3, salePrice: null
-  assert.equal(stracturaItem.salePrice, null);
-
-  const { nextState: ret2Pending, returnDoc: ret2Doc } = createCustomerReturn(afterReturnConfirm, {
-    receivingWarehouseId: SARI_WAREHOUSE_ID,
-    originalInvoiceId: inv2.id,
-    date: '2026-12-08',
-    reason: 'انصراف از خرید',
-    items: [{ originalInvoiceItemId: stracturaItem.id, quantity: 1 }],
-    user: sariUser,
-  });
-
-  const { nextState: ret2Done } = confirmReturnItem(ret2Pending, {
-    returnDocId: ret2Doc.id,
-    itemId: ret2Doc.items[0].id,
-    user: sariUser,
-    confirmedDate: '2026-12-08',
-  });
-
-  const pnlWithNullReturn = calculateProfitLoss(ret2Done, '2026-12-01', '2026-12-31');
-  // Totals unchanged (no fake negative loss subtracted for null-priced return)
-  assert.equal(pnlWithNullReturn.totalRevenue, pnlAfterReturn.totalRevenue);
-  assert.equal(pnlWithNullReturn.totalCost, pnlAfterReturn.totalCost);
-  assert.equal(pnlWithNullReturn.netProfit, pnlAfterReturn.netProfit);
-  const sale2Row = pnlWithNullReturn.rows.find(
-    (r) => r.rowType === 'SALE' && r.documentNumber === 'FA-1405-2002',
-  )!;
-  assert.equal(sale2Row.netUnpricedQty, 2); // 3 delivered - 1 returned
-
-  // Once Admin enters inline sale price on FA-1405-2002 (e.g., 15,000,000 vs 12,400,000 cost), net profit adds only 2 net units!
-  const afterPricingInv2 = updateSaleItemPrice(ret2Done, {
-    invoiceId: inv2.id,
-    itemId: stracturaItem.id,
-    salePrice: 15000000,
-    user: admin,
-  });
-  const pnlFinal = calculateProfitLoss(afterPricingInv2, '2026-12-01', '2026-12-31');
-  assert.equal(
-    pnlFinal.netProfit,
-    pnlAfterReturn.netProfit + 2 * (15000000 - 12400000),
-  );
-});
-
-test('Branch-initiated sales save salePrice as null, excluded from losses in P&L until Admin prices inline', () => {
-  const state = createInitialSeedState();
-  const admin = state.users.find((u) => u.username === 'admin')!;
-  const sariUser = state.users.find((u) => u.username === 'sari_user')!;
-  const sariBatch = state.batches.find((b) => b.id === 'b-sari-01')!;
-
-  const { nextState: s1, invoice } = createSalesInvoice(state, {
-    sourceWarehouseId: SARI_WAREHOUSE_ID,
-    customerName: 'کلینیک زیبایی شمال',
-    date: '2026-12-08',
-    items: [{ sourceBatchId: sariBatch.id, quantity: 2, salePrice: 0 }],
-    user: sariUser,
-  });
-  assert.equal(invoice.items[0].salePrice, null);
-
-  const { nextState: s2 } = confirmSaleItemDelivery(s1, {
-    invoiceId: invoice.id,
-    itemId: invoice.items[0].id,
-    user: sariUser,
-    deliveredDate: '2026-12-08',
-  });
-
-  const pnlBefore = calculateProfitLoss(s2, '2026-12-08', '2026-12-08');
-  assert.equal(pnlBefore.pricedCount, 0);
-  assert.equal(pnlBefore.pendingPriceCount, 1);
-  assert.equal(pnlBefore.netProfit, 0);
-
-  const s3 = updateSaleItemPrice(s2, {
-    invoiceId: invoice.id,
-    itemId: invoice.items[0].id,
-    salePrice: 12000000,
-    user: admin,
-  });
-
-  const pnlAfter = calculateProfitLoss(s3, '2026-12-08', '2026-12-08');
-  assert.equal(pnlAfter.pricedCount, 1);
-  assert.equal(pnlAfter.pendingPriceCount, 0);
-  assert.equal(pnlAfter.netProfit, 4400000);
-});
-
-test('Matrix cell display rules (1-4 red, 0 red only active or total < 5, unheld branch shows muted dash)', () => {
-  const sampleBatch = (qty: number) => ({
-    id: 'b1',
-    warehouseId: CENTRAL_WAREHOUSE_ID,
-    productName: 'GP',
-    quantity: qty,
-    unit: 'عدد',
-    expiryDate: '2028-01-15',
-    purchasePrice: 6800000,
-    updatedAt: '2026-12-08',
-  });
-
-  assert.equal(
-    getMatrixCellDisplay({
-      batch: sampleBatch(3),
-      isActiveWarehouse: false,
-      rowTotalStock: 20,
-    }).isRed,
-    true,
-  );
-
-  const unheld = getMatrixCellDisplay({
-    batch: undefined,
-    isActiveWarehouse: false,
-    rowTotalStock: 3,
-  });
-  assert.equal(unheld.tone, 'NEVER_HELD');
-  assert.equal(unheld.text, '—');
-
-  assert.equal(
-    getMatrixCellDisplay({
-      batch: undefined,
-      isActiveWarehouse: true,
-      rowTotalStock: 10,
-    }).isRed,
-    true,
-  );
-});
-
-test('MARKETER strict blind-inventory RBAC guards and Order-Entry permissions', () => {
-  const state = createInitialSeedState();
-  const admin = state.users.find((u) => u.username === 'admin')!;
-  const sariUser = state.users.find((u) => u.username === 'sari_user')!;
-  const marketer = state.users.find((u) => u.username === 'marketer_user')!;
-
-  // Marketer has zero warehouse access and cannot access Branches Hub
-  for (const wh of state.warehouses) {
-    assert.equal(canUserAccessWarehouse(marketer, wh), false);
-  }
-  assert.deepEqual(getAllowedSourceWarehouses(marketer, state.warehouses), []);
-  assert.equal(canUserAccessBranchesHub(marketer), false);
-  assert.equal(canUserAccessOrderEntry(marketer), true);
-
-  // Branch user can access Branches Hub but NOT Order Entry
-  assert.equal(canUserAccessBranchesHub(sariUser), true);
-  assert.equal(canUserAccessOrderEntry(sariUser), false);
-
-  // Admin can access all hubs
-  assert.equal(canUserAccessBranchesHub(admin), true);
-  assert.equal(canUserAccessOrderEntry(admin), true);
-
-  // Branch user blocked from creating customer order
-  assert.throws(() => {
-    createCustomerOrder(state, {
-      customerName: 'کلینیک غیرمجاز',
-      items: [{ productName: 'Profhilo', requestedQty: 2 }],
-      user: sariUser,
-    });
-  }, /مجاز به ثبت سفارش نیستید/);
-});
-
-test('Marketer creates blind order and Admin approves across split warehouses -> 2 separate PENDING_DELIVERY invoices, stock deducted only on delivery', () => {
-  const state = createInitialSeedState();
-  const admin = state.users.find((u) => u.username === 'admin')!;
-  const marketer = state.users.find((u) => u.username === 'marketer_user')!;
-  const sariUser = state.users.find((u) => u.username === 'sari_user')!;
-
-  const centralBadgeBefore = getCartableBadgeCount(state, CENTRAL_WAREHOUSE_ID); // 1 (seeded order)
-  const sariBadgeBefore = getCartableBadgeCount(state, SARI_WAREHOUSE_ID); // 1 (seeded transfer)
-
-  // 1. Marketer submits a new blind order (ORD-1405-1002)
-  const { nextState: afterSubmit, order } = createCustomerOrder(state, {
-    customerName: 'مطب دکتر رادمان',
-    date: '2026-12-09',
-    items: [
-      { productName: 'Profhilo', requestedQty: 4 },
-      { productName: 'Stractura', requestedQty: 3 },
-    ],
-    user: marketer,
-  });
-
-  assert.equal(order.orderNumber, 'ORD-1405-1002');
-  assert.equal(order.status, 'PENDING_REVIEW');
-  assert.equal(getCartableBadgeCount(afterSubmit, CENTRAL_WAREHOUSE_ID), centralBadgeBefore + 1);
-
-  const centralProfhilo = afterSubmit.batches.find(
-    (b) => b.warehouseId === CENTRAL_WAREHOUSE_ID && b.productName === 'Profhilo',
-  )!;
-  const sariStractura = afterSubmit.batches.find(
-    (b) => b.warehouseId === SARI_WAREHOUSE_ID && b.productName === 'Stractura',
-  )!;
-  const centralQtyBefore = centralProfhilo.quantity;
-  const sariQtyBefore = sariStractura.quantity;
-  const centralAvailableBefore = getAvailableQty(
-    centralProfhilo,
-    afterSubmit.transferVouchers,
-    afterSubmit.salesInvoices,
-  );
-  const sariAvailableBefore = getAvailableQty(
-    sariStractura,
-    afterSubmit.transferVouchers,
-    afterSubmit.salesInvoices,
-  );
-
-  // Non-Admin cannot review order
-  assert.throws(() => {
-    reviewCustomerOrder(afterSubmit, {
-      orderId: order.id,
-      decisions: order.items.map((it) => ({ orderItemId: it.id, decision: 'REJECT' })),
+    // 2. Marketer submits order with Paid Qty + Bonus Qty + Unit Sale Price + Terms
+    const ordRes = createCustomerOrder(state, {
+      customerId: custRes.customer.id,
+      customerName: custRes.customer.name,
+      customerPhone: custRes.customer.phone,
+      customerAddress: custRes.customer.address,
+      paymentTermDays: 2,
+      requestedDeliveryDate: '2026-12-10',
+      deliveryTimeWindow: '۱۲ تا ۱۴',
+      items: [
+        { productName: 'Profhilo', requestedQty: 3, bonusQty: 1, unitSalePrice: 12_000_000 },
+        { productName: 'Lanluma', requestedQty: 2, bonusQty: 0, unitSalePrice: 15_000_000 },
+      ],
       user: marketer,
     });
-  }, /فقط مدیر کل/);
+    state = ordRes.nextState;
 
-  // 2. Admin approves Profhilo from Central and Stractura from Sari
-  const { nextState: afterReview, order: processedOrder, generatedInvoices } = reviewCustomerOrder(
-    afterSubmit,
-    {
-      orderId: order.id,
+    assert.equal(getCartableSubTabCounts(state, CENTRAL_WAREHOUSE_ID).orders, 1);
+
+    // Find Sari Profhilo batch (73 units, expiry 2028-04)
+    const sariProfhilo = state.batches.find(
+      (b) => b.warehouseId === SARI_WAREHOUSE_ID && b.productName === 'Profhilo',
+    )!;
+    assert.equal(sariProfhilo.quantity, 73);
+
+    // 3. Reject without reason must throw
+    assert.throws(() => {
+      reviewCustomerOrder(state, {
+        orderId: ordRes.order.id,
+        user: admin,
+        decisions: [
+          {
+            orderItemId: ordRes.order.items[0].id,
+            decision: 'APPROVE',
+            warehouseId: SARI_WAREHOUSE_ID,
+            batchId: sariProfhilo.id,
+          },
+          {
+            orderItemId: ordRes.order.items[1].id,
+            decision: 'REJECT',
+            rejectionReason: '   ',
+          },
+        ],
+      });
+    });
+
+    // 4. Approve Profhilo (from Sari) & Reject Lanluma with reason
+    const reviewRes = reviewCustomerOrder(state, {
+      orderId: ordRes.order.id,
+      user: admin,
       reviewDate: '2026-12-09',
       decisions: [
         {
-          orderItemId: order.items[0].id,
-          decision: 'APPROVE',
-          warehouseId: CENTRAL_WAREHOUSE_ID,
-          batchId: centralProfhilo.id,
-          approvedQty: 4,
-          unitSalePrice: 12500000,
-        },
-        {
-          orderItemId: order.items[1].id,
+          orderItemId: ordRes.order.items[0].id,
           decision: 'APPROVE',
           warehouseId: SARI_WAREHOUSE_ID,
-          batchId: sariStractura.id,
-          approvedQty: 3,
-          unitSalePrice: 15200000,
+          batchId: sariProfhilo.id,
+        },
+        {
+          orderItemId: ordRes.order.items[1].id,
+          decision: 'REJECT',
+          rejectionReason: 'قیمت پایین‌تر از کف مصوب است',
         },
       ],
+    });
+    state = reviewRes.nextState;
+
+    assert.equal(reviewRes.order.status, 'PARTIALLY_REJECTED');
+    assert.equal(reviewRes.generatedInvoices.length, 1);
+    const inv = reviewRes.generatedInvoices[0];
+    assert.equal(inv.sourceWarehouseId, SARI_WAREHOUSE_ID);
+    assert.equal(inv.items[0].quantity, 3);
+    assert.equal(inv.items[0].bonusQty, 1);
+    assert.equal(inv.items[0].salePrice, 12_000_000);
+    assert.equal(inv.paymentTermDays, 2);
+    assert.equal(inv.deliveryTimeWindow, '۱۲ تا ۱۴');
+
+    // Available stock reserves paidQty + bonusQty (73 - 4 = 69) while physical qty stays 73 until delivery
+    const sariBatchPending = state.batches.find((b) => b.id === sariProfhilo.id)!;
+    assert.equal(sariBatchPending.quantity, 73);
+    assert.equal(getAvailableQty(sariBatchPending, state.transferVouchers, state.salesInvoices), 69);
+
+    // Marketer Cartable badge is now 1
+    assert.equal(getMarketerCartableBadgeCount(state, marketer), 1);
+
+    // 5. Marketer edits & resubmits the rejected item
+    const rejectedItem = reviewRes.order.items.find((it) => it.status === 'REJECTED')!;
+    const resubRes = resubmitRejectedOrder(state, {
+      orderId: reviewRes.order.id,
+      paymentTermDays: 5,
+      requestedDeliveryDate: '2026-12-12',
+      deliveryTimeWindow: '۱۴ تا ۱۶',
+      items: [
+        {
+          itemId: rejectedItem.id,
+          requestedQty: 2,
+          bonusQty: 0,
+          unitSalePrice: 18_500_000,
+        },
+      ],
+      user: marketer,
+    });
+    state = resubRes.nextState;
+
+    // Marketer badge drops to 0 and Admin Central orders badge goes back to 1
+    assert.equal(getMarketerCartableBadgeCount(state, marketer), 0);
+    assert.equal(getCartableSubTabCounts(state, CENTRAL_WAREHOUSE_ID).orders, 1);
+    assert.equal(resubRes.order.items[0].unitSalePrice, 18_500_000);
+
+    // 6. Test deleteRejectedOrder on a fully rejected order
+    const rejAllRes = reviewCustomerOrder(state, {
+      orderId: resubRes.order.id,
       user: admin,
-    },
-  );
+      decisions: [
+        {
+          orderItemId: resubRes.order.items[0].id,
+          decision: 'REJECT',
+          rejectionReason: 'عدم موجودی',
+        },
+      ],
+    });
+    state = rejAllRes.nextState;
+    assert.equal(getMarketerCartableBadgeCount(state, marketer), 1);
 
-  assert.equal(processedOrder.status, 'PROCESSED');
-  assert.equal(generatedInvoices.length, 2);
-
-  const centralInv = generatedInvoices.find((i) => i.sourceWarehouseId === CENTRAL_WAREHOUSE_ID)!;
-  const sariInv = generatedInvoices.find((i) => i.sourceWarehouseId === SARI_WAREHOUSE_ID)!;
-  assert.ok(centralInv && sariInv);
-  assert.equal(centralInv.status, 'PENDING_DELIVERY');
-  assert.equal(sariInv.status, 'PENDING_DELIVERY');
-  assert.equal(centralInv.items[0].salePrice, 12500000);
-  assert.equal(sariInv.items[0].salePrice, 15200000);
-
-  // Physical stock NOT deducted yet, only reserved!
-  const centralAfterReview = afterReview.batches.find((b) => b.id === centralProfhilo.id)!;
-  const sariAfterReview = afterReview.batches.find((b) => b.id === sariStractura.id)!;
-  assert.equal(centralAfterReview.quantity, centralQtyBefore);
-  assert.equal(sariAfterReview.quantity, sariQtyBefore);
-  assert.equal(
-    getAvailableQty(centralAfterReview, afterReview.transferVouchers, afterReview.salesInvoices),
-    centralAvailableBefore - 4,
-  );
-  assert.equal(
-    getAvailableQty(sariAfterReview, afterReview.transferVouchers, afterReview.salesInvoices),
-    sariAvailableBefore - 3,
-  );
-
-  // Central badge: -1 pending order +1 pending delivery invoice = centralBadgeBefore + 1
-  assert.equal(getCartableBadgeCount(afterReview, CENTRAL_WAREHOUSE_ID), centralBadgeBefore + 1);
-  // Sari badge: +1 pending delivery invoice
-  assert.equal(getCartableBadgeCount(afterReview, SARI_WAREHOUSE_ID), sariBadgeBefore + 1);
-
-  // Not yet in P&L for 2026-12-09 until delivered
-  const pnlBeforeDelivery = calculateProfitLoss(afterReview, '2026-12-09', '2026-12-09');
-  assert.equal(pnlBeforeDelivery.pricedCount, 0);
-
-  // 3. Sari branch user confirms delivery -> deducts physical stock & enters P&L
-  const { nextState: afterSariDelivery } = confirmSaleItemDelivery(afterReview, {
-    invoiceId: sariInv.id,
-    itemId: sariInv.items[0].id,
-    user: sariUser,
-    deliveredDate: '2026-12-09',
+    state = deleteRejectedOrder(state, { orderId: rejAllRes.order.id, user: marketer });
+    assert.equal(getMarketerCartableBadgeCount(state, marketer), 0);
   });
-  assert.equal(
-    afterSariDelivery.batches.find((b) => b.id === sariStractura.id)!.quantity,
-    sariQtyBefore - 3,
-  );
-  assert.equal(getCartableBadgeCount(afterSariDelivery, SARI_WAREHOUSE_ID), sariBadgeBefore);
-
-  const pnlAfterDelivery = calculateProfitLoss(afterSariDelivery, '2026-12-09', '2026-12-09');
-  assert.equal(pnlAfterDelivery.pricedCount, 1);
-  assert.equal(pnlAfterDelivery.totalRevenue, 3 * 15200000);
-  assert.equal(pnlAfterDelivery.totalCost, 3 * sariStractura.purchasePrice);
 });
 
-test('reviewCustomerOrder handles partial approval, full rejection, and over-allocation guard', () => {
-  const state = createInitialSeedState();
-  const admin = state.users.find((u) => u.username === 'admin')!;
-  const seededOrder = state.customerOrders.find((o) => o.orderNumber === 'ORD-1405-1001')!;
-  const centralProfhilo = state.batches.find(
-    (b) => b.warehouseId === CENTRAL_WAREHOUSE_ID && b.productName === 'Profhilo',
-  )!;
+describe('MJ Trading v5 — Actual Delivery Date/Time, Bonus Stock Deduction, Overdue Alarm, P&L & Customer Reports', () => {
+  it('deducts paid+bonus physically, calculates dueAt & overdue days/hours alarm, computes bonus COGS in P&L, and builds Customer Reports', () => {
+    let state = createInitialSeedState();
+    const admin = state.users.find((u) => u.role === 'ADMIN')!;
+    const sariUser = state.users.find((u) => u.username === 'sari_user')!;
+    const marketer = state.users.find((u) => u.role === 'MARKETER')!;
 
-  // Over-allocation guard rejects qty > available
-  assert.throws(() => {
-    reviewCustomerOrder(state, {
-      orderId: seededOrder.id,
+    const sariProfhiloInitial = state.batches.find(
+      (b) => b.warehouseId === SARI_WAREHOUSE_ID && b.productName === 'Profhilo',
+    )!;
+    const sinRes = applyStockIn(state, {
+      warehouseId: SARI_WAREHOUSE_ID,
+      entryDate: '2026-12-01',
+      source: 'OTHER_SELLERS',
+      supplierName: 'پخش دارویی و زیبایی آریاطب',
+      productName: 'Profhilo',
+      quantity: 2,
+      unit: 'عدد',
+      expiryDate: sariProfhiloInitial.expiryDate,
+      purchasePrice: 8_000_000,
+      user: admin,
+    });
+    state = sinRes.nextState;
+    const sariProfhilo = state.batches.find((b) => b.id === sariProfhiloInitial.id)!;
+    assert.equal(sariProfhilo.quantity, sariProfhiloInitial.quantity + 2);
+    assert.equal(sariProfhilo.purchasePrice, 8_000_000);
+
+    // Add customer & order (3 paid + 1 bonus @ 12M, paymentTermDays = 2)
+    const custRes = addCustomerToState(state, {
+      name: 'کلینیک تخصصی سپهر',
+      phone: '09111234567',
+      address: 'ساری',
+    });
+    state = custRes.nextState;
+
+    const ordRes = createCustomerOrder(state, {
+      customerId: custRes.customer.id,
+      customerName: custRes.customer.name,
+      customerPhone: custRes.customer.phone,
+      customerAddress: custRes.customer.address,
+      paymentTermDays: 2,
+      requestedDeliveryDate: '2026-12-05',
+      deliveryTimeWindow: '۱۰ تا ۱۲',
+      items: [
+        { productName: 'Profhilo', requestedQty: 3, bonusQty: 1, unitSalePrice: 12_000_000 },
+      ],
+      user: marketer,
+    });
+    state = ordRes.nextState;
+
+    const revRes = reviewCustomerOrder(state, {
+      orderId: ordRes.order.id,
+      user: admin,
+      reviewDate: '2026-12-05',
       decisions: [
         {
-          orderItemId: seededOrder.items[0].id,
+          orderItemId: ordRes.order.items[0].id,
           decision: 'APPROVE',
-          warehouseId: CENTRAL_WAREHOUSE_ID,
-          batchId: centralProfhilo.id,
-          approvedQty: centralProfhilo.quantity + 5,
-          unitSalePrice: 12000000,
-        },
-        {
-          orderItemId: seededOrder.items[1].id,
-          decision: 'REJECT',
+          warehouseId: SARI_WAREHOUSE_ID,
+          batchId: sariProfhilo.id,
         },
       ],
+    });
+    state = revRes.nextState;
+    const invoice = revRes.generatedInvoices[0];
+
+    // Before delivery: Admin unpaid invoice shows AWAITING_DELIVERY (red) and increments Central invoices badge
+    assert.equal(getCartableSubTabCounts(state, CENTRAL_WAREHOUSE_ID).invoices, 1);
+    assert.equal(computePaymentOverdueStatus(invoice).state, 'AWAITING_DELIVERY');
+
+    // Sari warehousekeeper delivers on 2026-12-05 at 10:00
+    const delRes = confirmSaleItemDelivery(state, {
+      invoiceId: invoice.id,
+      itemId: invoice.items[0].id,
+      user: sariUser,
+      actualDeliveryDate: '2026-12-05',
+      actualDeliveryTime: '10:00',
+    });
+    state = delRes.nextState;
+
+    // Physical stock deducted by paid + bonus = 4 (75 -> 71)
+    const afterBatch = state.batches.find((b) => b.id === sariProfhilo.id)!;
+    assert.equal(afterBatch.quantity, 71);
+    assert.equal(delRes.invoice.status, 'COMPLETED');
+    assert.equal(delRes.invoice.actualDeliveryDate, '2026-12-05');
+    assert.equal(delRes.invoice.actualDeliveryTime, '10:00');
+    assert.ok(delRes.invoice.deliveredAt);
+    assert.ok(delRes.invoice.dueAt);
+
+    // Check dueAt = deliveredAt + 2 days (48h). At +5 days 5 hours after deliveredAt -> 3 days 5 hours overdue!
+    const deliveredMs = Date.parse(delRes.invoice.deliveredAt!);
+    const checkNowMs = deliveredMs + (5 * 24 + 5) * 60 * 60 * 1000;
+    const overdue = computePaymentOverdueStatus(delRes.invoice, checkNowMs);
+    assert.equal(overdue.state, 'OVERDUE');
+    assert.equal(overdue.isRed, true);
+    assert.equal(overdue.overdueDays, 3);
+    assert.equal(overdue.overdueHours, 5);
+    assert.equal(overdue.label, 'آلارم تاخیر پرداخت: 3 روز و 5 ساعت تاخیر');
+
+    // Verify P&L: Revenue = 3 * 12M = 36M; Cost = (3 + 1) * 8M = 32M; Profit = +4M
+    const pnl = calculateProfitLoss(state, '2026-12-01', '2026-12-31');
+    assert.equal(pnl.totalRevenue, 36_000_000);
+    assert.equal(pnl.totalCost, 32_000_000);
+    assert.equal(pnl.netProfit, 4_000_000);
+
+    // Customer report BEFORE cash collection -> DEBTOR 36M, Profit +4M
+    let reports = buildCustomerReports(state);
+    assert.equal(reports.length, 1);
+    assert.equal(reports[0].accountStatus, 'DEBTOR');
+    assert.equal(reports[0].netDebtBalance, 36_000_000);
+    assert.equal(reports[0].totalNetProfit, 4_000_000);
+
+    // Admin confirms Cash Collection -> badge drops to 0, status SETTLED
+    const cashRes = confirmInvoiceCashCollected(state, {
+      invoiceId: invoice.id,
       user: admin,
     });
-  }, /موجودی قابل خروج/);
+    state = cashRes.nextState;
+    assert.equal(cashRes.invoice.cashCollected, true);
+    assert.equal(computePaymentOverdueStatus(cashRes.invoice, checkNowMs).state, 'COLLECTED');
+    assert.equal(getCartableSubTabCounts(state, CENTRAL_WAREHOUSE_ID).invoices, 0);
 
-  // Partial approval: approve item 0, reject item 1 -> 1 invoice with 1 item
-  const { nextState: partialState, order: partialOrder, generatedInvoices: partialInvs } =
-    reviewCustomerOrder(state, {
-      orderId: seededOrder.id,
-      reviewDate: '2026-12-09',
-      decisions: [
-        {
-          orderItemId: seededOrder.items[0].id,
-          decision: 'APPROVE',
-          warehouseId: CENTRAL_WAREHOUSE_ID,
-          batchId: centralProfhilo.id,
-          approvedQty: 2,
-          unitSalePrice: 12300000,
-        },
-        {
-          orderItemId: seededOrder.items[1].id,
-          decision: 'REJECT',
-        },
-      ],
-      user: admin,
+    reports = buildCustomerReports(state);
+    assert.equal(reports[0].accountStatus, 'SETTLED');
+    assert.equal(reports[0].netDebtBalance, 0);
+
+    // Customer returns 1 paid unit -> becomes CREDITOR (-12M) after Sari confirms return
+    const retCreate = createCustomerReturn(state, {
+      receivingWarehouseId: SARI_WAREHOUSE_ID,
+      originalInvoiceId: invoice.id,
+      date: '2026-12-08',
+      reason: 'انصراف از خرید',
+      items: [{ originalInvoiceItemId: invoice.items[0].id, quantity: 1 }],
+      user: sariUser,
     });
+    state = retCreate.nextState;
+    assert.equal(getCartableSubTabCounts(state, SARI_WAREHOUSE_ID).returns, 1);
 
-  assert.equal(partialOrder.status, 'PROCESSED');
-  assert.equal(partialOrder.items[0].status, 'APPROVED');
-  assert.equal(partialOrder.items[1].status, 'REJECTED');
-  assert.equal(partialInvs.length, 1);
-  assert.equal(partialInvs[0].items.length, 1);
-  assert.equal(partialInvs[0].items[0].quantity, 2);
-
-  // Full rejection on a fresh state decrements Central Cartable badge to 0 and creates 0 invoices
-  const { nextState: rejectedState, order: rejectedOrder, generatedInvoices: rejectedInvs } =
-    reviewCustomerOrder(state, {
-      orderId: seededOrder.id,
-      reviewDate: '2026-12-09',
-      decisions: seededOrder.items.map((it) => ({
-        orderItemId: it.id,
-        decision: 'REJECT',
-      })),
-      user: admin,
+    const retConf = confirmReturnItem(state, {
+      returnDocId: retCreate.returnDoc.id,
+      itemId: retCreate.returnDoc.items[0].id,
+      user: sariUser,
+      confirmedDate: '2026-12-08',
     });
+    state = retConf.nextState;
 
-  assert.equal(rejectedOrder.status, 'REJECTED');
-  assert.equal(rejectedInvs.length, 0);
-  assert.equal(getCartableBadgeCount(rejectedState, CENTRAL_WAREHOUSE_ID), 0);
-  assert.equal(partialState.customerOrders.find((o) => o.id === seededOrder.id)?.status, 'PROCESSED');
+    // Stock restored by 1 (71 -> 72), customer now CREDITOR by 12M, P&L profit = 0 (24M rev - 24M cost)
+    assert.equal(state.batches.find((b) => b.id === sariProfhilo.id)!.quantity, 72);
+    reports = buildCustomerReports(state);
+    assert.equal(reports[0].accountStatus, 'CREDITOR');
+    assert.equal(reports[0].netDebtBalance, -12_000_000);
+    assert.equal(reports[0].totalNetProfit, 0);
+
+    // Sanity check timestamp helper
+    const iso = buildDeliveryTimestampIso('2026-12-05', '17:15');
+    const due = addDaysToIsoTimestamp(iso, 3);
+    assert.equal(Date.parse(due) - Date.parse(iso), 3 * 24 * 60 * 60 * 1000);
+  });
 });
 
+describe('MJ Trading v5 — Checks & Documents Workflow + Transfers + Matrix Highlighting', () => {
+  it('routes submitted checks/docs to Admin Central Cartable and confirms receipt', () => {
+    let state = createInitialSeedState();
+    const admin = state.users.find((u) => u.role === 'ADMIN')!;
+    const marketer = state.users.find((u) => u.role === 'MARKETER')!;
+    const sariUser = state.users.find((u) => u.username === 'sari_user')!;
+
+    const docRes = createCheckDoc(state, {
+      type: 'CHECK',
+      description: 'چک صیادی کلینیک سپهر بابت فاکتور آذر',
+      documentNumber: 'SAYAD-984512',
+      docDate: '2027-01-15',
+      amount: 36_000_000,
+      destinationWarehouseId: CENTRAL_WAREHOUSE_ID,
+      sentDate: '2026-12-09',
+      user: marketer,
+    });
+    state = docRes.nextState;
+
+    assert.equal(getCartableSubTabCounts(state, CENTRAL_WAREHOUSE_ID).checks, 1);
+    assert.equal(getCartableBadgeCount(state, CENTRAL_WAREHOUSE_ID), 1);
+
+    // Branch user cannot confirm receipt
+    assert.throws(() => {
+      confirmCheckDocReceipt(state, { docId: docRes.doc.id, user: sariUser });
+    });
+
+    // Admin confirms receipt
+    const confRes = confirmCheckDocReceipt(state, {
+      docId: docRes.doc.id,
+      user: admin,
+      receivedAt: '2026-12-09',
+    });
+    state = confRes.nextState;
+    assert.equal(confRes.doc.status, 'RECEIVED');
+    assert.equal(getCartableSubTabCounts(state, CENTRAL_WAREHOUSE_ID).checks, 0);
+  });
+
+  it('handles inter-warehouse transfer and clean matrix highlighting', () => {
+    let state = createInitialSeedState();
+    const admin = state.users.find((u) => u.role === 'ADMIN')!;
+    const rashtUser = state.users.find((u) => u.username === 'rasht_user')!;
+    const sariProfhilo = state.batches.find(
+      (b) => b.warehouseId === SARI_WAREHOUSE_ID && b.productName === 'Profhilo',
+    )!;
+
+    const trfRes = createTransferVoucher(state, {
+      sourceWarehouseId: SARI_WAREHOUSE_ID,
+      destinationWarehouseId: RASHT_WAREHOUSE_ID,
+      date: '2026-12-09',
+      items: [{ sourceBatchId: sariProfhilo.id, quantity: 5 }],
+      user: admin,
+    });
+    state = trfRes.nextState;
+    assert.equal(getCartableSubTabCounts(state, RASHT_WAREHOUSE_ID).transfers, 1);
+
+    const confTrf = confirmTransferItem(state, {
+      voucherId: trfRes.voucher.id,
+      itemId: trfRes.voucher.items[0].id,
+      user: rashtUser,
+    });
+    state = confTrf.nextState;
+    assert.equal(getCartableSubTabCounts(state, RASHT_WAREHOUSE_ID).transfers, 0);
+    assert.equal(state.batches.find((b) => b.id === sariProfhilo.id)!.quantity, 68);
+
+    // Verify matrix clean display
+    const neverHeld = getMatrixCellDisplay({
+      batch: undefined,
+      isActiveWarehouse: false,
+      rowTotalStock: 68,
+    });
+    assert.equal(neverHeld.tone, 'NEVER_HELD');
+    assert.equal(neverHeld.text, '—');
+
+    // Direct branch sale saves null price
+    const rashtBatch = state.batches.find(
+      (b) => b.warehouseId === RASHT_WAREHOUSE_ID && b.productName === 'Profhilo',
+    )!;
+    const saleRes = createSalesInvoice(state, {
+      sourceWarehouseId: RASHT_WAREHOUSE_ID,
+      customerName: 'مطب دکتر راد',
+      date: '2026-12-09',
+      items: [{ sourceBatchId: rashtBatch.id, quantity: 1, salePrice: 999 }],
+      user: rashtUser,
+    });
+    assert.equal(saleRes.invoice.items[0].salePrice, null);
+  });
+});

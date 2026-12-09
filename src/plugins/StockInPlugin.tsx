@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Info, Plus, Search } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
+  formatExpiryDisplay,
   formatNumber,
   getAvailableQty,
   getPendingReturnQtyForInvoiceItem,
@@ -810,7 +811,7 @@ export const StockInPlugin: React.FC<PluginComponentProps> = ({
                     ) : (
                       sourceWarehouseBatches.map(({ batch, available }) => (
                         <option key={batch.id} value={batch.id}>
-                          {batch.productName} | انقضا: {batch.expiryDate} | قابل ارسال:{' '}
+                          {batch.productName} | انقضا: {formatExpiryDisplay(batch.expiryDate)} | قابل ارسال:{' '}
                           {formatNumber(available)} {batch.unit}
                         </option>
                       ))
@@ -829,7 +830,7 @@ export const StockInPlugin: React.FC<PluginComponentProps> = ({
                     <div>
                       تاریخ انقضا:{' '}
                       <strong dir="ltr" className="font-latin text-[#18181B]">
-                        {activeSourceBatchEntry.batch.expiryDate}
+                        {formatExpiryDisplay(activeSourceBatchEntry.batch.expiryDate)}
                       </strong>
                     </div>
                     <div>
@@ -1028,7 +1029,7 @@ export const StockInPlugin: React.FC<PluginComponentProps> = ({
                                 <span className="text-xs text-[#64645F]">
                                   انقضا:{' '}
                                   <span dir="ltr" className="font-latin text-[#18181B]">
-                                    {item.expiryDate}
+                                    {formatExpiryDisplay(item.expiryDate)}
                                   </span>
                                 </span>
                               </div>

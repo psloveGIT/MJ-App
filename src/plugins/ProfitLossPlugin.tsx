@@ -280,6 +280,11 @@ export const ProfitLossPlugin: React.FC<PluginComponentProps> = ({
                             <span>
                               {formatNumber(row.quantity)} {row.unit}
                             </span>
+                            {row.bonusQty > 0 && (
+                              <div className="text-[10px] font-medium text-[#047857] mt-0.5">
+                                + {formatNumber(row.bonusQty)} اشانتیون (رایگان)
+                              </div>
+                            )}
                             {row.salePrice === null &&
                               row.netUnpricedQty !== undefined &&
                               row.netUnpricedQty < row.quantity && (

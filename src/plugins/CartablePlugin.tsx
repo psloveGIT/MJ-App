@@ -1,37 +1,59 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowLeftRight,
   Check,
   CheckCircle2,
   ClipboardList,
   Clock,
+  FileCheck2,
+  Filter,
+  MapPin,
+  Phone,
   Printer,
+  ReceiptText,
   RotateCcw,
+  Wallet,
   X,
   XCircle,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
+  computePaymentOverdueStatus,
+  formatExpiryDisplay,
   formatNumber,
   formatToman,
   getAvailableQty,
+  getCartableSubTabCounts,
+  getCurrentTimeHHMM,
+  getTodayIsoDate,
   type OrderItemReviewDecision,
 } from '../core/domainLogic';
-import type {
-  AppState,
-  CustomerOrder,
-  PluginComponentProps,
-  PrintDocument,
-  SalesInvoice,
+import {
+  DELIVERY_TIME_WINDOWS,
+  type AppState,
+  type CheckDocType,
+  type CustomerOrder,
+  type PluginComponentProps,
+  type PrintDocument,
+  type SalesInvoice,
 } from '../core/types';
 
-type CartableTab = 'PENDING' | 'COMPLETED';
+const CHECK_DOC_TYPE_LABELS: Record<CheckDocType, string> = {
+  CHECK: 'چک',
+  DOCUMENT: 'سند',
+};
+
+type CartableStatusTab = 'PENDING' | 'COMPLETED';
+type CartableCategory = 'ORDERS' | 'INVOICES' | 'TRANSFERS' | 'RETURNS' | 'CHECKS';
 
 interface ItemDraftDecision {
   decision: 'APPROVE' | 'REJECT';
   warehouseId: string;
   batchId: string;
   approvedQty: string;
-  unitSalePrice: string;
+  approvedBonusQty: string;
+  rejectionReason: string;
 }
 
 interface PendingOrderReviewCardProps {
@@ -41,8 +63,12 @@ interface PendingOrderReviewCardProps {
   onReviewed: (
     orderId: string,
     decisions: OrderItemReviewDecision[],
-  ) => { ok: boolean; error?: string; generatedInvoices?: SalesInvoice[] };
-  onInvoicesIssued: (orderNumber: string, invoices: SalesInvoice[]) => void;
+  ) => { ok: boolean; error?: string; order?: CustomerOrder; generatedInvoices?: SalesInvoice[] };
+  onReviewCompleted: (
+    orderNumber: string,
+    invoices: SalesInvoice[],
+    rejectedCount: number,
+  ) => void;
 }
 
 const PendingOrderReviewCard: React.FC<PendingOrderReviewCardProps> = ({
@@ -50,7 +76,7 @@ const PendingOrderReviewCard: React.FC<PendingOrderReviewCardProps> = ({
   state,
   whNameMap,
   onReviewed,
-  onInvoicesIssued,
+  onReviewCompleted,
 }) => {
   const [drafts, setDrafts] = useState<Record<string, ItemDraftDecision>>({});
   const [cardError, setCardError] = useState<string | null>(null);
@@ -80,19 +106,27 @@ const PendingOrderReviewCard: React.FC<PendingOrderReviewCardProps> = ({
     );
   };
 
-  const selectApprove = (itemId: string, productName: string, requestedQty: number) => {
+  const selectApprove = (
+    itemId: string,
+    productName: string,
+    requestedQty: number,
+    bonusQty: number,
+  ) => {
     setCardError(null);
-    // Pick the first warehouse with available stock (or first warehouse if none)
+    const totalNeed = requestedQty + bonusQty;
     const bestWh =
       state.warehouses.find(
+        (wh) => getWarehouseTotalAvailableForProduct(productName, wh.id) >= totalNeed,
+      ) ??
+      state.warehouses.find(
         (wh) => getWarehouseTotalAvailableForProduct(productName, wh.id) > 0,
-      ) ?? state.warehouses[0];
+      ) ??
+      state.warehouses[0];
+
     const whId = bestWh?.id ?? '';
     const batches = whId ? getProductBatchesInWarehouse(productName, whId) : [];
-    const firstBatch = batches[0];
-    const defaultQty = firstBatch
-      ? String(Math.min(requestedQty, firstBatch.available))
-      : String(requestedQty);
+    const firstBatch =
+      batches.find((b) => b.available >= totalNeed) ?? batches[0];
 
     setDrafts((prev) => ({
       ...prev,
@@ -100,8 +134,9 @@ const PendingOrderReviewCard: React.FC<PendingOrderReviewCardProps> = ({
         decision: 'APPROVE',
         warehouseId: whId,
         batchId: firstBatch?.batch.id ?? '',
-        approvedQty: defaultQty,
-        unitSalePrice: prev[itemId]?.unitSalePrice ?? '',
+        approvedQty: String(requestedQty),
+        approvedBonusQty: String(bonusQty),
+        rejectionReason: '',
       },
     }));
   };
@@ -115,7 +150,8 @@ const PendingOrderReviewCard: React.FC<PendingOrderReviewCardProps> = ({
         warehouseId: '',
         batchId: '',
         approvedQty: '0',
-        unitSalePrice: '',
+        approvedBonusQty: '0',
+        rejectionReason: prev[itemId]?.rejectionReason ?? '',
       },
     }));
   };
@@ -124,11 +160,14 @@ const PendingOrderReviewCard: React.FC<PendingOrderReviewCardProps> = ({
     itemId: string,
     productName: string,
     requestedQty: number,
+    bonusQty: number,
     nextWhId: string,
   ) => {
     setCardError(null);
+    const totalNeed = requestedQty + bonusQty;
     const batches = getProductBatchesInWarehouse(productName, nextWhId);
-    const firstBatch = batches[0];
+    const bestBatch =
+      batches.find((b) => b.available >= totalNeed) ?? batches[0];
     setDrafts((prev) => ({
       ...prev,
       [itemId]: {
@@ -137,37 +176,25 @@ const PendingOrderReviewCard: React.FC<PendingOrderReviewCardProps> = ({
           warehouseId: nextWhId,
           batchId: '',
           approvedQty: String(requestedQty),
-          unitSalePrice: '',
+          approvedBonusQty: String(bonusQty),
+          rejectionReason: '',
         }),
         decision: 'APPROVE',
         warehouseId: nextWhId,
-        batchId: firstBatch?.batch.id ?? '',
-        approvedQty: firstBatch
-          ? String(Math.min(requestedQty, firstBatch.available))
-          : String(requestedQty),
+        batchId: bestBatch?.batch.id ?? '',
       },
     }));
   };
 
-  const handleBatchChange = (
-    itemId: string,
-    productName: string,
-    requestedQty: number,
-    nextBatchId: string,
-  ) => {
+  const handleBatchChange = (itemId: string, nextBatchId: string) => {
     setCardError(null);
     const current = drafts[itemId];
     if (!current) return;
-    const batches = getProductBatchesInWarehouse(productName, current.warehouseId);
-    const matched = batches.find((b) => b.batch.id === nextBatchId);
     setDrafts((prev) => ({
       ...prev,
       [itemId]: {
         ...current,
         batchId: nextBatchId,
-        approvedQty: matched
-          ? String(Math.min(requestedQty, matched.available))
-          : current.approvedQty,
       },
     }));
   };
@@ -182,12 +209,27 @@ const PendingOrderReviewCard: React.FC<PendingOrderReviewCardProps> = ({
     }
 
     const decisions: OrderItemReviewDecision[] = [];
+    let rejectedCount = 0;
+
     for (const item of order.items) {
       const draft = drafts[item.id];
       if (!draft || draft.decision === 'REJECT') {
-        decisions.push({ orderItemId: item.id, decision: 'REJECT' });
+        const reason = (draft?.rejectionReason ?? '').trim();
+        if (!reason) {
+          setCardError(
+            `لطفاً «دلیل رد درخواست» را برای قلم «${item.productName}» وارد کنید.`,
+          );
+          return;
+        }
+        rejectedCount += 1;
+        decisions.push({
+          orderItemId: item.id,
+          decision: 'REJECT',
+          rejectionReason: reason,
+        });
         continue;
       }
+
       if (!draft.warehouseId || !draft.batchId) {
         setCardError(
           `برای قلم تاییدشده «${item.productName}» انبار و بچ معتبر با موجودی قابل ارسال انتخاب کنید.`,
@@ -195,15 +237,13 @@ const PendingOrderReviewCard: React.FC<PendingOrderReviewCardProps> = ({
         return;
       }
       const qtyNum = Number(draft.approvedQty);
+      const bonusNum = Number(draft.approvedBonusQty);
       if (!Number.isInteger(qtyNum) || qtyNum <= 0) {
         setCardError(`تعداد تاییدشده برای «${item.productName}» باید عدد صحیح مثبت باشد.`);
         return;
       }
-      const priceNum = Number(draft.unitSalePrice);
-      if (!Number.isFinite(priceNum) || priceNum <= 0) {
-        setCardError(
-          `لطفاً قیمت فروش واحد (تومان) را برای «${item.productName}» وارد کنید.`,
-        );
+      if (!Number.isInteger(bonusNum) || bonusNum < 0) {
+        setCardError(`تعداد اشانتیون تاییدشده برای «${item.productName}» نامعتبر است.`);
         return;
       }
       decisions.push({
@@ -212,7 +252,7 @@ const PendingOrderReviewCard: React.FC<PendingOrderReviewCardProps> = ({
         warehouseId: draft.warehouseId,
         batchId: draft.batchId,
         approvedQty: qtyNum,
-        unitSalePrice: priceNum,
+        approvedBonusQty: bonusNum,
       });
     }
 
@@ -221,37 +261,78 @@ const PendingOrderReviewCard: React.FC<PendingOrderReviewCardProps> = ({
       setCardError(res.error ?? 'خطا در نهایی‌سازی سفارش.');
       return;
     }
-    onInvoicesIssued(order.orderNumber, res.generatedInvoices ?? []);
+    onReviewCompleted(order.orderNumber, res.generatedInvoices ?? [], rejectedCount);
   };
+
+  const orderTotalAmount = order.items.reduce(
+    (sum, it) => sum + it.requestedQty * it.unitSalePrice,
+    0,
+  );
 
   return (
     <div className="bg-white border-2 border-[#1D4ED8]/25 rounded-xl overflow-hidden shadow-xs">
       {/* Order Card Header */}
-      <div className="px-5 py-4 bg-[#EFF6FF]/60 border-b border-[#E6E4DD] flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3 text-xs">
-          <span
-            className="inline-flex items-center gap-1.5 font-bold text-sm text-[#18181B] font-latin"
-            dir="ltr"
-          >
-            <ClipboardList className="w-4 h-4 text-[#1D4ED8]" aria-hidden="true" />
-            <span>{order.orderNumber}</span>
+      <div className="px-5 py-4 bg-[#EFF6FF]/70 border-b border-[#E6E4DD] space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <span
+              className="inline-flex items-center gap-1.5 font-bold text-sm text-[#18181B] font-latin"
+              dir="ltr"
+            >
+              <ClipboardList className="w-4 h-4 text-[#1D4ED8]" aria-hidden="true" />
+              <span>{order.orderNumber}</span>
+            </span>
+            <span aria-hidden="true" className="text-[#E6E4DD]">|</span>
+            <span className="text-[#64645F]">
+              خریدار: <strong className="text-[#18181B]">{order.customerName}</strong>
+            </span>
+            <span aria-hidden="true" className="text-[#64645F]">·</span>
+            <span className="text-[#64645F]">
+              بازاریاب: <strong className="text-[#18181B]">{order.createdByName}</strong>
+            </span>
+            <span aria-hidden="true" className="text-[#64645F]">·</span>
+            <span className="inline-flex items-center gap-1 text-[#B45309] font-medium">
+              <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>در انتظار بررسی مدیریت</span>
+            </span>
+          </div>
+
+          <div className="text-xs font-bold text-[#1D4ED8] tabular-nums">
+            جمع سفارش: {formatToman(orderTotalAmount)}
+          </div>
+        </div>
+
+        {/* Customer Contact & Delivery Terms Strip */}
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[11px] text-[#4B5563]">
+          {order.customerPhone && (
+            <span className="inline-flex items-center gap-1">
+              <Phone className="w-3.5 h-3.5 text-[#1D4ED8]" aria-hidden="true" />
+              <span dir="ltr" className="font-latin font-medium">
+                {order.customerPhone}
+              </span>
+            </span>
+          )}
+          {order.customerAddress && (
+            <span className="inline-flex items-center gap-1">
+              <MapPin className="w-3.5 h-3.5 text-[#1D4ED8]" aria-hidden="true" />
+              <span>{order.customerAddress}</span>
+            </span>
+          )}
+          <span>
+            مهلت پرداخت:{' '}
+            <strong className="text-[#18181B] tabular-nums">
+              {formatNumber(order.paymentTermDays)} روز
+            </strong>
           </span>
-          <span aria-hidden="true" className="text-[#E6E4DD]">|</span>
-          <span className="text-[#64645F]">
-            خریدار: <strong className="text-[#18181B]">{order.customerName}</strong>
+          <span>
+            تاریخ تحویل:{' '}
+            <strong dir="ltr" className="font-latin text-[#18181B]">
+              {order.requestedDeliveryDate}
+            </strong>
           </span>
-          <span aria-hidden="true" className="text-[#64645F]">·</span>
-          <span className="text-[#64645F]">
-            ثبت‌کننده: <strong className="text-[#18181B]">{order.createdByName}</strong>
-          </span>
-          <span aria-hidden="true" className="text-[#64645F]">·</span>
-          <span className="font-latin text-[#64645F]" dir="ltr">
-            {order.date}
-          </span>
-          <span aria-hidden="true" className="text-[#64645F]">·</span>
-          <span className="inline-flex items-center gap-1 text-[#B45309] font-medium">
-            <Clock className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>در انتظار تایید مدیریت</span>
+          <span>
+            بازه تحویل:{' '}
+            <strong className="text-[#18181B]">{order.deliveryTimeWindow}</strong>
           </span>
         </div>
       </div>
@@ -270,20 +351,35 @@ const PendingOrderReviewCard: React.FC<PendingOrderReviewCardProps> = ({
           const selectedBatchEntry = availableBatches.find(
             (e) => e.batch.id === draft?.batchId,
           );
+          const draftTotalNeed =
+            (Number(draft?.approvedQty) || 0) + (Number(draft?.approvedBonusQty) || 0);
+          const exceedsStock =
+            Boolean(selectedBatchEntry) && draftTotalNeed > selectedBatchEntry!.available;
 
           return (
             <div key={item.id} className="p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-4">
-                <div className="flex flex-wrap items-center gap-3 text-sm">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm">
                   <span dir="ltr" className="font-bold text-[#18181B]">
                     {item.productName}
                   </span>
                   <span className="text-xs text-[#64645F] tabular-nums">
-                    تعداد درخواستی:{' '}
+                    تعداد فروش:{' '}
                     <strong className="text-[#18181B]">
                       {formatNumber(item.requestedQty)}
                     </strong>{' '}
                     عدد
+                  </span>
+                  {item.bonusQty > 0 && (
+                    <span className="text-xs font-medium text-[#047857] bg-[#ECFDF5] border border-[#A7F3D0] px-2 py-0.5 rounded-md tabular-nums">
+                      + {formatNumber(item.bonusQty)} اشانتیون (بدون قیمت)
+                    </span>
+                  )}
+                  <span className="text-xs text-[#64645F] tabular-nums">
+                    قیمت فروش بازاریاب:{' '}
+                    <strong className="text-[#1D4ED8]">
+                      {formatToman(item.unitSalePrice)}
+                    </strong>
                   </span>
                 </div>
 
@@ -291,7 +387,12 @@ const PendingOrderReviewCard: React.FC<PendingOrderReviewCardProps> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      selectApprove(item.id, item.productName, item.requestedQty)
+                      selectApprove(
+                        item.id,
+                        item.productName,
+                        item.requestedQty,
+                        item.bonusQty,
+                      )
                     }
                     aria-label={`تایید ${item.productName}`}
                     className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
@@ -320,140 +421,175 @@ const PendingOrderReviewCard: React.FC<PendingOrderReviewCardProps> = ({
                 </div>
               </div>
 
-              {isRejected && (
-                <div className="text-xs text-[#DC2626] bg-[#FEF2F2] border border-[#FECACA] rounded-lg px-3.5 py-2">
-                  این قلم رد شد و در فاکتور فروش لحاظ نخواهد شد.
+              {/* Required Rejection Reason Box */}
+              {isRejected && draft && (
+                <div className="bg-[#FEF2F2] border border-[#FECACA] rounded-lg p-3.5 space-y-2">
+                  <label
+                    htmlFor={`ord-reject-reason-${item.id}`}
+                    className="block text-xs font-semibold text-[#DC2626]"
+                  >
+                    دلیل رد درخواست (الزامی — به کارتابل بازاریاب ارسال می‌شود) *
+                  </label>
+                  <textarea
+                    id={`ord-reject-reason-${item.id}`}
+                    rows={2}
+                    value={draft.rejectionReason}
+                    onChange={(e) =>
+                      setDrafts((prev) => ({
+                        ...prev,
+                        [item.id]: { ...draft, rejectionReason: e.target.value },
+                      }))
+                    }
+                    placeholder="مثلاً قیمت فروش کمتر از کف مصوب است یا موجودی این محصول ناکافی است..."
+                    className="w-full bg-white border border-[#FECACA] rounded-md px-3 py-2 text-xs text-[#18181B] focus:outline-none focus:border-[#DC2626]"
+                  />
                 </div>
               )}
 
-              {/* Inline Fulfillment Controls when Approved */}
+              {/* Inline Fulfillment Controls when Approved (NO sale price re-entry!) */}
               {isApproved && draft && (
-                <div className="bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg p-4 grid grid-cols-1 md:grid-cols-12 gap-3.5">
-                  {/* 1. Warehouse Selector showing available stock per warehouse */}
-                  <div className="md:col-span-4">
-                    <label
-                      htmlFor={`ord-wh-${item.id}`}
-                      className="block text-[11px] font-medium text-[#18181B] mb-1"
-                    >
-                      انتخاب انبار
-                    </label>
-                    <select
-                      id={`ord-wh-${item.id}`}
-                      value={draft.warehouseId}
-                      onChange={(e) =>
-                        handleWarehouseChange(
-                          item.id,
-                          item.productName,
-                          item.requestedQty,
-                          e.target.value,
-                        )
-                      }
-                      className="w-full bg-white border border-[#E6E4DD] rounded-md px-2.5 py-2 text-xs focus:outline-none focus:border-[#1D4ED8]"
-                    >
-                      {state.warehouses.map((wh) => {
-                        const whStock = getWarehouseTotalAvailableForProduct(
-                          item.productName,
-                          wh.id,
-                        );
-                        return (
-                          <option key={wh.id} value={wh.id}>
-                            {wh.name} — موجودی قابل ارسال: {formatNumber(whStock)} عدد
+                <div className="bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg p-4 space-y-3">
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5">
+                    {/* 1. Warehouse Selector */}
+                    <div className="md:col-span-4">
+                      <label
+                        htmlFor={`ord-wh-${item.id}`}
+                        className="block text-[11px] font-medium text-[#18181B] mb-1"
+                      >
+                        انتخاب انبار ارسال
+                      </label>
+                      <select
+                        id={`ord-wh-${item.id}`}
+                        value={draft.warehouseId}
+                        onChange={(e) =>
+                          handleWarehouseChange(
+                            item.id,
+                            item.productName,
+                            item.requestedQty,
+                            item.bonusQty,
+                            e.target.value,
+                          )
+                        }
+                        className="w-full bg-white border border-[#E6E4DD] rounded-md px-2.5 py-2 text-xs focus:outline-none focus:border-[#1D4ED8]"
+                      >
+                        {state.warehouses.map((wh) => {
+                          const whStock = getWarehouseTotalAvailableForProduct(
+                            item.productName,
+                            wh.id,
+                          );
+                          return (
+                            <option key={wh.id} value={wh.id}>
+                              {wh.name} — موجودی قابل ارسال: {formatNumber(whStock)} عدد
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
+
+                    {/* 2. Batch & Expiry Selector */}
+                    <div className="md:col-span-4">
+                      <label
+                        htmlFor={`ord-batch-${item.id}`}
+                        className="block text-[11px] font-medium text-[#18181B] mb-1"
+                      >
+                        انتخاب موجودی و تاریخ انقضا
+                      </label>
+                      <select
+                        id={`ord-batch-${item.id}`}
+                        value={draft.batchId}
+                        disabled={availableBatches.length === 0}
+                        onChange={(e) => handleBatchChange(item.id, e.target.value)}
+                        className="w-full bg-white border border-[#E6E4DD] rounded-md px-2.5 py-2 text-xs focus:outline-none focus:border-[#1D4ED8] disabled:bg-[#F3F4F6] disabled:text-[#9CA3AF]"
+                      >
+                        {availableBatches.length === 0 ? (
+                          <option value="">
+                            موجودی قابل ارسالی در {whNameMap.get(draft.warehouseId)} یافت نشد
                           </option>
-                        );
-                      })}
-                    </select>
+                        ) : (
+                          availableBatches.map(({ batch, available }) => (
+                            <option key={batch.id} value={batch.id}>
+                              انقضا: {formatExpiryDisplay(batch.expiryDate)} | قابل ارسال:{' '}
+                              {formatNumber(available)} {batch.unit}
+                              {batch.purchasePrice > 0
+                                ? ` | خرید: ${formatToman(batch.purchasePrice)}`
+                                : ''}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    </div>
+
+                    {/* 3. Approved Paid Qty */}
+                    <div className="md:col-span-2">
+                      <label
+                        htmlFor={`ord-qty-${item.id}`}
+                        className="block text-[11px] font-medium text-[#18181B] mb-1"
+                      >
+                        تعداد فروش
+                      </label>
+                      <input
+                        id={`ord-qty-${item.id}`}
+                        type="number"
+                        min={1}
+                        disabled={!selectedBatchEntry}
+                        value={draft.approvedQty}
+                        onChange={(e) =>
+                          setDrafts((prev) => ({
+                            ...prev,
+                            [item.id]: { ...draft, approvedQty: e.target.value },
+                          }))
+                        }
+                        className="w-full bg-white border border-[#E6E4DD] rounded-md px-2.5 py-2 text-xs tabular-nums focus:outline-none focus:border-[#1D4ED8] disabled:bg-[#F3F4F6]"
+                      />
+                    </div>
+
+                    {/* 4. Approved Bonus Qty */}
+                    <div className="md:col-span-2">
+                      <label
+                        htmlFor={`ord-bonus-${item.id}`}
+                        className="block text-[11px] font-medium text-[#18181B] mb-1"
+                      >
+                        اشانتیون
+                      </label>
+                      <input
+                        id={`ord-bonus-${item.id}`}
+                        type="number"
+                        min={0}
+                        disabled={!selectedBatchEntry}
+                        value={draft.approvedBonusQty}
+                        onChange={(e) =>
+                          setDrafts((prev) => ({
+                            ...prev,
+                            [item.id]: { ...draft, approvedBonusQty: e.target.value },
+                          }))
+                        }
+                        className="w-full bg-white border border-[#E6E4DD] rounded-md px-2.5 py-2 text-xs tabular-nums focus:outline-none focus:border-[#1D4ED8] disabled:bg-[#F3F4F6]"
+                      />
+                    </div>
                   </div>
 
-                  {/* 2. Batch & Expiry Selector with Admin purchase price reference */}
-                  <div className="md:col-span-4">
-                    <label
-                      htmlFor={`ord-batch-${item.id}`}
-                      className="block text-[11px] font-medium text-[#18181B] mb-1"
+                  {selectedBatchEntry && (
+                    <div
+                      className={`text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                        exceedsStock ? 'text-[#DC2626] font-semibold' : 'text-[#64645F]'
+                      }`}
                     >
-                      انتخاب موجودی و تاریخ انقضا
-                    </label>
-                    <select
-                      id={`ord-batch-${item.id}`}
-                      value={draft.batchId}
-                      disabled={availableBatches.length === 0}
-                      onChange={(e) =>
-                        handleBatchChange(
-                          item.id,
-                          item.productName,
-                          item.requestedQty,
-                          e.target.value,
-                        )
-                      }
-                      className="w-full bg-white border border-[#E6E4DD] rounded-md px-2.5 py-2 text-xs focus:outline-none focus:border-[#1D4ED8] disabled:bg-[#F3F4F6] disabled:text-[#9CA3AF]"
-                    >
-                      {availableBatches.length === 0 ? (
-                        <option value="">
-                          موجودی قابل ارسالی در {whNameMap.get(draft.warehouseId)} یافت نشد
-                        </option>
-                      ) : (
-                        availableBatches.map(({ batch, available }) => (
-                          <option key={batch.id} value={batch.id}>
-                            انقضا: {batch.expiryDate} | قابل ارسال:{' '}
-                            {formatNumber(available)} {batch.unit} | خرید:{' '}
-                            {formatToman(batch.purchasePrice)}
-                          </option>
-                        ))
-                      )}
-                    </select>
-                  </div>
-
-                  {/* 3. Approved Qty */}
-                  <div className="md:col-span-2">
-                    <label
-                      htmlFor={`ord-qty-${item.id}`}
-                      className="block text-[11px] font-medium text-[#18181B] mb-1"
-                    >
-                      تعداد تاییدشده{' '}
-                      {selectedBatchEntry
-                        ? `(سقف ${formatNumber(selectedBatchEntry.available)})`
-                        : ''}
-                    </label>
-                    <input
-                      id={`ord-qty-${item.id}`}
-                      type="number"
-                      min={1}
-                      max={selectedBatchEntry?.available ?? 1}
-                      disabled={!selectedBatchEntry}
-                      value={draft.approvedQty}
-                      onChange={(e) =>
-                        setDrafts((prev) => ({
-                          ...prev,
-                          [item.id]: { ...draft, approvedQty: e.target.value },
-                        }))
-                      }
-                      className="w-full bg-white border border-[#E6E4DD] rounded-md px-2.5 py-2 text-xs tabular-nums focus:outline-none focus:border-[#1D4ED8] disabled:bg-[#F3F4F6]"
-                    />
-                  </div>
-
-                  {/* 4. Unit Sale Price (Toman) */}
-                  <div className="md:col-span-2">
-                    <label
-                      htmlFor={`ord-price-${item.id}`}
-                      className="block text-[11px] font-medium text-[#18181B] mb-1"
-                    >
-                      قیمت فروش واحد (تومان)
-                    </label>
-                    <input
-                      id={`ord-price-${item.id}`}
-                      type="number"
-                      min={1}
-                      disabled={!selectedBatchEntry}
-                      value={draft.unitSalePrice}
-                      onChange={(e) =>
-                        setDrafts((prev) => ({
-                          ...prev,
-                          [item.id]: { ...draft, unitSalePrice: e.target.value },
-                        }))
-                      }
-                      placeholder="مثلاً 12500000"
-                      className="w-full bg-white border border-[#E6E4DD] rounded-md px-2.5 py-2 text-xs tabular-nums focus:outline-none focus:border-[#1D4ED8] disabled:bg-[#F3F4F6]"
-                    />
-                  </div>
+                      <span>
+                        مجموع خروج فیزیکی (فروش + اشانتیون):{' '}
+                        <strong className="tabular-nums">{formatNumber(draftTotalNeed)}</strong> از{' '}
+                        <strong className="tabular-nums">
+                          {formatNumber(selectedBatchEntry.available)}
+                        </strong>{' '}
+                        عدد موجودی قابل ارسال
+                      </span>
+                      <span>
+                        قیمت واحد ثبت‌شده توسط بازاریاب:{' '}
+                        <strong className="text-[#18181B] tabular-nums">
+                          {formatToman(item.unitSalePrice)}
+                        </strong>
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -469,7 +605,7 @@ const PendingOrderReviewCard: React.FC<PendingOrderReviewCardProps> = ({
               {cardError}
             </span>
           ) : allDecided ? (
-            <span>همه اقلام بررسی شده‌اند. آماده ثبت نهایی و صدور فاکتور فروش است.</span>
+            <span>همه اقلام بررسی شده‌اند. آماده ثبت نهایی است.</span>
           ) : (
             <span>برای فعال شدن ثبت نهایی، وضعیت هر قلم را (تایید یا رد) مشخص کنید.</span>
           )}
@@ -485,7 +621,7 @@ const PendingOrderReviewCard: React.FC<PendingOrderReviewCardProps> = ({
               : 'bg-[#E5E7EB] text-[#9CA3AF] cursor-not-allowed'
           }`}
         >
-          ثبت و صدور فاکتور فروش
+          ثبت نهایی و صدور فاکتور
         </button>
       </div>
     </div>
@@ -501,18 +637,54 @@ export const CartablePlugin: React.FC<PluginComponentProps> = ({
     state,
     confirmTransferItemAction,
     confirmSaleDeliveryAction,
+    confirmInvoiceCashCollectedAction,
     confirmReturnItemAction,
     reviewCustomerOrderAction,
+    confirmCheckDocReceiptAction,
   } = useApp();
-  const isAdmin = currentUser.role === 'ADMIN';
-  const showMarketerOrdersSection = activeWarehouse.isCentral && isAdmin;
 
-  const [tab, setTab] = useState<CartableTab>('PENDING');
+  const isAdmin = currentUser.role === 'ADMIN';
+  const isCentralAdmin = activeWarehouse.isCentral && isAdmin;
+
+  const [statusTab, setStatusTab] = useState<CartableStatusTab>('PENDING');
+  const [activeCategory, setActiveCategory] = useState<CartableCategory>(
+    isCentralAdmin ? 'ORDERS' : 'INVOICES',
+  );
   const [actionError, setActionError] = useState<string | null>(null);
   const [issuedBanner, setIssuedBanner] = useState<{
     orderNumber: string;
     invoices: SalesInvoice[];
+    rejectedCount: number;
   } | null>(null);
+
+  // Live clock for overdue payment alarms (updates every 60 seconds)
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Multi-criteria Cartable Filter Bar
+  const [filterCustomer, setFilterCustomer] = useState('');
+  const [filterWarehouseId, setFilterWarehouseId] = useState('');
+  const [filterTimeWindow, setFilterTimeWindow] = useState('');
+  const [filterDeliveryDate, setFilterDeliveryDate] = useState('');
+
+  // Per-invoice-item Actual Delivery Date & Time inputs
+  const [deliveryDateDrafts, setDeliveryDateDrafts] = useState<Record<string, string>>({});
+  const [deliveryTimeDrafts, setDeliveryTimeDrafts] = useState<Record<string, string>>({});
+
+  // Sync default active category when switching between Central and Branch warehouses
+  useEffect(() => {
+    if (!isCentralAdmin && activeCategory === 'ORDERS') {
+      setActiveCategory('INVOICES');
+    }
+  }, [isCentralAdmin, activeCategory]);
+
+  const counts = useMemo(
+    () => getCartableSubTabCounts(state, activeWarehouse.id),
+    [state, activeWarehouse.id],
+  );
 
   const whNameMap = useMemo(
     () => new Map(state.warehouses.map((w) => [w.id, w.name])),
@@ -524,46 +696,116 @@ export const CartablePlugin: React.FC<PluginComponentProps> = ({
     [state.salesInvoices],
   );
 
-  const marketerOrders = useMemo(() => {
-    if (!showMarketerOrdersSection) return [];
-    return state.customerOrders.filter((ord) =>
-      tab === 'PENDING'
-        ? ord.status === 'PENDING_REVIEW'
-        : ord.status !== 'PENDING_REVIEW',
-    );
-  }, [state.customerOrders, showMarketerOrdersSection, tab]);
+  const hasActiveFilters = Boolean(
+    filterCustomer.trim() || filterWarehouseId || filterTimeWindow || filterDeliveryDate,
+  );
 
+  const clearFilters = () => {
+    setFilterCustomer('');
+    setFilterWarehouseId('');
+    setFilterTimeWindow('');
+    setFilterDeliveryDate('');
+  };
+
+  // 1. Marketer Orders (Central Admin ONLY)
+  const marketerOrders = useMemo(() => {
+    if (!isCentralAdmin) return [];
+    const custQ = filterCustomer.trim().toLowerCase();
+    return state.customerOrders.filter((ord) => {
+      const statusMatch =
+        statusTab === 'PENDING'
+          ? ord.status === 'PENDING_REVIEW'
+          : ord.status !== 'PENDING_REVIEW';
+      if (!statusMatch) return false;
+      if (custQ && !ord.customerName.toLowerCase().includes(custQ)) return false;
+      if (filterTimeWindow && ord.deliveryTimeWindow !== filterTimeWindow) return false;
+      if (filterDeliveryDate && ord.requestedDeliveryDate !== filterDeliveryDate) return false;
+      if (filterWarehouseId) {
+        const matchedWh = ord.items.some((it) => it.fulfilledWarehouseId === filterWarehouseId);
+        if (!matchedWh) return false;
+      }
+      return true;
+    });
+  }, [
+    state.customerOrders,
+    isCentralAdmin,
+    statusTab,
+    filterCustomer,
+    filterTimeWindow,
+    filterDeliveryDate,
+    filterWarehouseId,
+  ]);
+
+  // 2. Sales Invoices & Cash Collection
+  const visibleInvoices = useMemo(() => {
+    const custQ = filterCustomer.trim().toLowerCase();
+    return state.salesInvoices.filter((inv) => {
+      if (isCentralAdmin) {
+        const isPendingForAdmin =
+          (inv.sourceWarehouseId === activeWarehouse.id && inv.status === 'PENDING_DELIVERY') ||
+          !inv.cashCollected;
+        if (statusTab === 'PENDING' ? !isPendingForAdmin : isPendingForAdmin) {
+          return false;
+        }
+      } else {
+        if (inv.sourceWarehouseId !== activeWarehouse.id) return false;
+        const isPendingForBranch = inv.status === 'PENDING_DELIVERY';
+        if (statusTab === 'PENDING' ? !isPendingForBranch : isPendingForBranch) {
+          return false;
+        }
+      }
+
+      if (custQ && !inv.customerName.toLowerCase().includes(custQ)) return false;
+      if (filterWarehouseId && inv.sourceWarehouseId !== filterWarehouseId) return false;
+      if (filterTimeWindow && inv.deliveryTimeWindow !== filterTimeWindow) return false;
+      if (filterDeliveryDate) {
+        const matchReq = inv.requestedDeliveryDate === filterDeliveryDate;
+        const matchAct = inv.actualDeliveryDate === filterDeliveryDate;
+        const matchDate = inv.date === filterDeliveryDate;
+        if (!matchReq && !matchAct && !matchDate) return false;
+      }
+      return true;
+    });
+  }, [
+    state.salesInvoices,
+    isCentralAdmin,
+    activeWarehouse.id,
+    statusTab,
+    filterCustomer,
+    filterWarehouseId,
+    filterTimeWindow,
+    filterDeliveryDate,
+  ]);
+
+  // 3. Incoming Inter-Warehouse Transfers
   const incomingTransfers = useMemo(() => {
     return state.transferVouchers.filter(
       (v) =>
         v.destinationWarehouseId === activeWarehouse.id &&
-        (tab === 'PENDING' ? v.status === 'PENDING' : v.status === 'COMPLETED'),
+        (statusTab === 'PENDING' ? v.status === 'PENDING' : v.status === 'COMPLETED'),
     );
-  }, [state.transferVouchers, activeWarehouse.id, tab]);
+  }, [state.transferVouchers, activeWarehouse.id, statusTab]);
 
-  const outgoingSales = useMemo(() => {
-    return state.salesInvoices.filter(
-      (inv) =>
-        inv.sourceWarehouseId === activeWarehouse.id &&
-        (tab === 'PENDING'
-          ? inv.status === 'PENDING_DELIVERY'
-          : inv.status === 'COMPLETED'),
-    );
-  }, [state.salesInvoices, activeWarehouse.id, tab]);
-
+  // 4. Incoming Customer Returns
   const incomingReturns = useMemo(() => {
     return state.customerReturns.filter(
       (ret) =>
         ret.receivingWarehouseId === activeWarehouse.id &&
-        (tab === 'PENDING' ? ret.status === 'PENDING' : ret.status === 'COMPLETED'),
+        (statusTab === 'PENDING' ? ret.status === 'PENDING' : ret.status === 'COMPLETED'),
     );
-  }, [state.customerReturns, activeWarehouse.id, tab]);
+  }, [state.customerReturns, activeWarehouse.id, statusTab]);
 
-  const outgoingPendingTransfers = useMemo(() => {
-    return state.transferVouchers.filter(
-      (v) => v.sourceWarehouseId === activeWarehouse.id && v.status === 'PENDING',
-    );
-  }, [state.transferVouchers, activeWarehouse.id]);
+  // 5. Checks & Documents
+  const visibleChecksDocs = useMemo(() => {
+    return state.checksDocs.filter((doc) => {
+      const scopeMatch = isCentralAdmin
+        ? true
+        : doc.destinationWarehouseId === activeWarehouse.id ||
+          doc.senderUserId === currentUser.id;
+      if (!scopeMatch) return false;
+      return statusTab === 'PENDING' ? doc.status === 'PENDING' : doc.status === 'RECEIVED';
+    });
+  }, [state.checksDocs, isCentralAdmin, activeWarehouse.id, currentUser.id, statusTab]);
 
   const handleConfirmTransferItem = (voucherId: string, itemId: string) => {
     setActionError(null);
@@ -575,9 +817,19 @@ export const CartablePlugin: React.FC<PluginComponentProps> = ({
 
   const handleConfirmSaleItem = (invoiceId: string, itemId: string) => {
     setActionError(null);
-    const res = confirmSaleDeliveryAction(invoiceId, itemId);
+    const actualDate = deliveryDateDrafts[itemId] || getTodayIsoDate();
+    const actualTime = deliveryTimeDrafts[itemId] || getCurrentTimeHHMM();
+    const res = confirmSaleDeliveryAction(invoiceId, itemId, actualDate, actualTime);
     if (!res.ok) {
       setActionError(res.error ?? 'خطا در تایید تحویل به مشتری.');
+    }
+  };
+
+  const handleConfirmCashCollected = (invoiceId: string) => {
+    setActionError(null);
+    const res = confirmInvoiceCashCollectedAction(invoiceId);
+    if (!res.ok) {
+      setActionError(res.error ?? 'خطا در تایید وصول نقدینگی.');
     }
   };
 
@@ -589,22 +841,97 @@ export const CartablePlugin: React.FC<PluginComponentProps> = ({
     }
   };
 
+  const handleConfirmCheckReceipt = (docId: string) => {
+    setActionError(null);
+    const res = confirmCheckDocReceiptAction(docId);
+    if (!res.ok) {
+      setActionError(res.error ?? 'خطا در تایید وصول سند.');
+    }
+  };
+
   const handleOpenInvoicePrint = (doc: PrintDocument) => {
     onOpenPrint(doc);
   };
 
+  const subTabs: Array<{
+    id: CartableCategory;
+    label: string;
+    badge: number;
+    icon: React.ReactNode;
+  }> = isCentralAdmin
+    ? [
+        {
+          id: 'ORDERS',
+          label: 'سفارش‌های بازاریاب',
+          badge: counts.orders,
+          icon: <ClipboardList className="w-4 h-4 shrink-0" aria-hidden="true" />,
+        },
+        {
+          id: 'INVOICES',
+          label: 'فاکتورها و وصول نقدینگی',
+          badge: counts.invoices,
+          icon: <ReceiptText className="w-4 h-4 shrink-0" aria-hidden="true" />,
+        },
+        {
+          id: 'TRANSFERS',
+          label: 'حواله‌های بین‌انباری',
+          badge: counts.transfers,
+          icon: <ArrowLeftRight className="w-4 h-4 shrink-0" aria-hidden="true" />,
+        },
+        {
+          id: 'RETURNS',
+          label: 'عودت از خریدار',
+          badge: counts.returns,
+          icon: <RotateCcw className="w-4 h-4 shrink-0" aria-hidden="true" />,
+        },
+        {
+          id: 'CHECKS',
+          label: 'چک و اسناد',
+          badge: counts.checks,
+          icon: <FileCheck2 className="w-4 h-4 shrink-0" aria-hidden="true" />,
+        },
+      ]
+    : [
+        {
+          id: 'INVOICES',
+          label: 'فاکتورهای فروش',
+          badge: counts.invoices,
+          icon: <ReceiptText className="w-4 h-4 shrink-0" aria-hidden="true" />,
+        },
+        {
+          id: 'TRANSFERS',
+          label: 'حواله‌های بین‌انباری',
+          badge: counts.transfers,
+          icon: <ArrowLeftRight className="w-4 h-4 shrink-0" aria-hidden="true" />,
+        },
+        {
+          id: 'RETURNS',
+          label: 'عودت از خریدار',
+          badge: counts.returns,
+          icon: <RotateCcw className="w-4 h-4 shrink-0" aria-hidden="true" />,
+        },
+        {
+          id: 'CHECKS',
+          label: 'چک و اسناد',
+          badge: counts.checks,
+          icon: <FileCheck2 className="w-4 h-4 shrink-0" aria-hidden="true" />,
+        },
+      ];
+
+  const showFilterBar = activeCategory === 'ORDERS' || activeCategory === 'INVOICES';
+
   return (
-    <div className="space-y-6">
-      {/* Segmented filter header */}
-      <div className="flex flex-wrap items-center justify-between gap-4 bg-white border border-[#E6E4DD] rounded-xl p-4">
+    <div className="space-y-5">
+      {/* Header + Pending/Completed Toggle */}
+      <div className="bg-white border border-[#E6E4DD] rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-base font-bold text-[#18181B]">
             کارتابل عملیات {activeWarehouse.name}
           </h2>
           <p className="text-xs text-[#64645F] mt-0.5">
-            {showMarketerOrdersSection
-              ? 'بررسی سفارش‌های بازاریاب‌ها، تایید وصول حواله‌های وارده، تایید تحویل فاکتورهای فروش و تایید وصول اقلام عودتی'
-              : 'تایید وصول حواله‌های وارده، تایید تحویل فاکتورهای فروش به مشتری و تایید وصول اقلام عودتی به صورت ردیف به ردیف'}
+            {isCentralAdmin
+              ? 'مدیریت دسته‌بندی‌شده سفارش‌های بازاریاب، وصول نقدینگی و آلارم تاخیر، حواله‌های بین‌انباری، عودت‌ها و چک و اسناد'
+              : 'مدیریت دسته‌بندی‌شده تحویل فاکتورهای فروش، حواله‌های بین‌انباری، اقلام عودتی و اسناد ارسالی'}
           </p>
         </div>
 
@@ -615,10 +942,10 @@ export const CartablePlugin: React.FC<PluginComponentProps> = ({
         >
           <button
             type="button"
-            onClick={() => setTab('PENDING')}
+            onClick={() => setStatusTab('PENDING')}
             className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-              tab === 'PENDING'
-                ? 'bg-[#0F3D3E] text-white'
+              statusTab === 'PENDING'
+                ? 'bg-[#1D4ED8] text-white'
                 : 'text-[#64645F] hover:text-[#18181B]'
             }`}
           >
@@ -626,10 +953,10 @@ export const CartablePlugin: React.FC<PluginComponentProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setTab('COMPLETED')}
+            onClick={() => setStatusTab('COMPLETED')}
             className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-              tab === 'COMPLETED'
-                ? 'bg-[#0F3D3E] text-white'
+              statusTab === 'COMPLETED'
+                ? 'bg-[#1D4ED8] text-white'
                 : 'text-[#64645F] hover:text-[#18181B]'
             }`}
           >
@@ -637,6 +964,147 @@ export const CartablePlugin: React.FC<PluginComponentProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Categorized Sub-Tabs Bar */}
+      <div
+        role="tablist"
+        aria-label="دسته‌بندی کارتابل"
+        className="flex flex-wrap items-center gap-2 bg-white border border-[#E6E4DD] rounded-xl p-2"
+      >
+        {subTabs.map((tabItem) => {
+          const isActive = activeCategory === tabItem.id;
+          return (
+            <button
+              key={tabItem.id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              onClick={() => setActiveCategory(tabItem.id)}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                isActive
+                  ? 'bg-[#1D4ED8] text-white shadow-xs'
+                  : 'text-[#4B5563] hover:bg-[#F8F7F4] hover:text-[#18181B]'
+              }`}
+            >
+              {tabItem.icon}
+              <span>{tabItem.label}</span>
+              {tabItem.badge > 0 && (
+                <span
+                  aria-label={`${tabItem.badge} مورد در انتظار`}
+                  className={`inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-bold tabular-nums ${
+                    isActive
+                      ? 'bg-[#DC2626] text-white'
+                      : 'bg-[#DC2626] text-white'
+                  }`}
+                >
+                  {formatNumber(tabItem.badge)}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Multi-Criteria Filter Bar for Orders & Invoices */}
+      {showFilterBar && (
+        <div className="bg-white border border-[#E6E4DD] rounded-xl p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#18181B]">
+              <Filter className="w-3.5 h-3.5 text-[#1D4ED8]" aria-hidden="true" />
+              <span>فیلتر کارتابل</span>
+            </div>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={clearFilters}
+                className="text-xs font-medium text-[#DC2626] hover:underline"
+              >
+                پاک کردن فیلترها
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div>
+              <label
+                htmlFor="cartable-filter-customer"
+                className="block text-[11px] font-medium text-[#64645F] mb-1"
+              >
+                خریدار
+              </label>
+              <input
+                id="cartable-filter-customer"
+                type="search"
+                value={filterCustomer}
+                onChange={(e) => setFilterCustomer(e.target.value)}
+                placeholder="جستجوی نام خریدار..."
+                className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="cartable-filter-warehouse"
+                className="block text-[11px] font-medium text-[#64645F] mb-1"
+              >
+                محل ارسال / انبار
+              </label>
+              <select
+                id="cartable-filter-warehouse"
+                value={filterWarehouseId}
+                onChange={(e) => setFilterWarehouseId(e.target.value)}
+                className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
+              >
+                <option value="">همه انبارها</option>
+                {state.warehouses.map((wh) => (
+                  <option key={wh.id} value={wh.id}>
+                    {wh.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="cartable-filter-window"
+                className="block text-[11px] font-medium text-[#64645F] mb-1"
+              >
+                بازه زمانی تحویل
+              </label>
+              <select
+                id="cartable-filter-window"
+                value={filterTimeWindow}
+                onChange={(e) => setFilterTimeWindow(e.target.value)}
+                className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
+              >
+                <option value="">همه بازه‌های زمانی</option>
+                {DELIVERY_TIME_WINDOWS.map((win) => (
+                  <option key={win} value={win}>
+                    {win}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="cartable-filter-date"
+                className="block text-[11px] font-medium text-[#64645F] mb-1"
+              >
+                تاریخ تحویل
+              </label>
+              <input
+                id="cartable-filter-date"
+                type="date"
+                dir="ltr"
+                value={filterDeliveryDate}
+                onChange={(e) => setFilterDeliveryDate(e.target.value)}
+                className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-xs font-latin text-left focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       {actionError && (
         <div
@@ -656,14 +1124,22 @@ export const CartablePlugin: React.FC<PluginComponentProps> = ({
           <div className="flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>
-              {issuedBanner.invoices.length > 0 ? (
+              سفارش <strong dir="ltr" className="font-latin">{issuedBanner.orderNumber}</strong>{' '}
+              بررسی شد:
+              {issuedBanner.invoices.length > 0 && (
                 <>
-                  سفارش <strong dir="ltr" className="font-latin">{issuedBanner.orderNumber}</strong> تایید و{' '}
-                  <strong>{formatNumber(issuedBanner.invoices.length)} فاکتور فروش</strong> صادر و به کارتابل انبار(های) انتخاب‌شده ارسال شد.
+                  {' '}
+                  <strong>{formatNumber(issuedBanner.invoices.length)} فاکتور فروش</strong> صادر و
+                  به کارتابل انبار(های) انتخاب‌شده ارسال شد.
                 </>
-              ) : (
+              )}
+              {issuedBanner.rejectedCount > 0 && (
                 <>
-                  سفارش <strong dir="ltr" className="font-latin">{issuedBanner.orderNumber}</strong> با وضعیت «رد شده» ثبت و بسته شد.
+                  {' '}
+                  <strong className="text-[#DC2626]">
+                    {formatNumber(issuedBanner.rejectedCount)} قلم ردشده
+                  </strong>{' '}
+                  با دلیل رد به «کارتابل بازاریاب» بازگشت داده شد.
                 </>
               )}
             </span>
@@ -695,22 +1171,18 @@ export const CartablePlugin: React.FC<PluginComponentProps> = ({
         </div>
       )}
 
-      {/* TOP SECTION (Central Warehouse + Admin ONLY): Marketer Orders */}
-      {showMarketerOrdersSection && (
+      {/* ===================================================================
+          SUB-TAB 1 (Central Admin): سفارش‌های بازاریاب
+         =================================================================== */}
+      {activeCategory === 'ORDERS' && isCentralAdmin && (
         <section className="space-y-4">
-          <h3 className="text-sm font-bold text-[#1D4ED8]">
-            {tab === 'PENDING'
-              ? `سفارش‌های ثبت‌شده توسط بازاریاب‌ها (در انتظار تایید مدیریت) (${formatNumber(marketerOrders.length)})`
-              : `سفارش‌های بررسی‌شده بازاریاب‌ها (${formatNumber(marketerOrders.length)})`}
-          </h3>
-
           {marketerOrders.length === 0 ? (
-            <div className="bg-white border border-[#E6E4DD] rounded-xl p-8 text-center text-xs text-[#64645F]">
-              {tab === 'PENDING'
-                ? 'سفارش جدیدی از سوی بازاریاب‌ها در انتظار تایید مدیریت نیست.'
-                : 'هنوز سفارش بررسی‌شده‌ای ثبت نشده است.'}
+            <div className="bg-white border border-[#E6E4DD] rounded-xl p-10 text-center text-xs text-[#64645F]">
+              {statusTab === 'PENDING'
+                ? 'سفارش جدیدی از سوی بازاریاب‌ها در انتظار بررسی مدیریت نیست.'
+                : 'هنوز سفارش بررسی‌شده‌ای با این فیلتر یافت نشد.'}
             </div>
-          ) : tab === 'PENDING' ? (
+          ) : statusTab === 'PENDING' ? (
             marketerOrders.map((order) => (
               <PendingOrderReviewCard
                 key={order.id}
@@ -720,8 +1192,8 @@ export const CartablePlugin: React.FC<PluginComponentProps> = ({
                 onReviewed={(orderId, decisions) =>
                   reviewCustomerOrderAction({ orderId, decisions })
                 }
-                onInvoicesIssued={(orderNumber, invoices) =>
-                  setIssuedBanner({ orderNumber, invoices })
+                onReviewCompleted={(orderNumber, invoices, rejectedCount) =>
+                  setIssuedBanner({ orderNumber, invoices, rejectedCount })
                 }
               />
             ))
@@ -754,6 +1226,11 @@ export const CartablePlugin: React.FC<PluginComponentProps> = ({
                         <span className="inline-flex items-center gap-1 text-[#047857] font-medium">
                           <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                           <span>تایید و صدور فاکتور ({order.reviewedAt})</span>
+                        </span>
+                      ) : order.status === 'PARTIALLY_REJECTED' ? (
+                        <span className="inline-flex items-center gap-1 text-[#B45309] font-medium">
+                          <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>تایید جزئی / بخشی ردشده ({order.reviewedAt})</span>
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 text-[#DC2626] font-medium">
@@ -791,7 +1268,15 @@ export const CartablePlugin: React.FC<PluginComponentProps> = ({
                             {item.productName}
                           </span>
                           <span className="text-[#64645F] tabular-nums">
-                            درخواستی: {formatNumber(item.requestedQty)}
+                            فروش: {formatNumber(item.approvedQty ?? item.requestedQty)}
+                          </span>
+                          {(item.approvedBonusQty ?? item.bonusQty) > 0 && (
+                            <span className="text-[#047857] tabular-nums">
+                              + {formatNumber(item.approvedBonusQty ?? item.bonusQty)} اشانتیون
+                            </span>
+                          )}
+                          <span className="text-[#64645F] tabular-nums">
+                            قیمت: <strong className="text-[#18181B]">{formatToman(item.unitSalePrice)}</strong>
                           </span>
                           {item.status === 'APPROVED' && (
                             <>
@@ -804,24 +1289,15 @@ export const CartablePlugin: React.FC<PluginComponentProps> = ({
                               <span className="text-[#64645F]">
                                 انقضا:{' '}
                                 <span dir="ltr" className="font-latin text-[#18181B]">
-                                  {item.fulfilledExpiryDate}
+                                  {formatExpiryDisplay(item.fulfilledExpiryDate ?? '')}
                                 </span>
                               </span>
-                              <span className="text-[#64645F] tabular-nums">
-                                تاییدشده:{' '}
-                                <strong className="text-[#18181B]">
-                                  {formatNumber(item.approvedQty ?? 0)} عدد
-                                </strong>
-                              </span>
-                              {item.unitSalePrice !== undefined && (
-                                <span className="text-[#64645F] tabular-nums">
-                                  قیمت فروش:{' '}
-                                  <strong className="text-[#18181B]">
-                                    {formatToman(item.unitSalePrice)}
-                                  </strong>
-                                </span>
-                              )}
                             </>
+                          )}
+                          {item.status === 'REJECTED' && item.rejectionReason && (
+                            <span className="text-[#DC2626]">
+                              دلیل رد: {item.rejectionReason}
+                            </span>
                           )}
                         </div>
 
@@ -842,366 +1318,561 @@ export const CartablePlugin: React.FC<PluginComponentProps> = ({
         </section>
       )}
 
-      {/* Section 1: Incoming Transfer Vouchers */}
-      <section className="space-y-4">
-        <h3 className="text-sm font-semibold text-[#18181B]">
-          ۱. حواله‌های بین‌انباری وارده ({formatNumber(incomingTransfers.length)})
-        </h3>
+      {/* ===================================================================
+          SUB-TAB 2: فاکتورها و وصول نقدینگی (Admin) / فاکتورهای فروش (Branch)
+         =================================================================== */}
+      {activeCategory === 'INVOICES' && (
+        <section className="space-y-4">
+          {visibleInvoices.length === 0 ? (
+            <div className="bg-white border border-[#E6E4DD] rounded-xl p-10 text-center text-xs text-[#64645F]">
+              {statusTab === 'PENDING'
+                ? isCentralAdmin
+                  ? 'فاکتور فروش آماده تحویل یا فاکتور وصول‌نشده‌ای در کارتابل وجود ندارد.'
+                  : 'فاکتور فروشی در انتظار تحویل به مشتری در این انبار وجود ندارد.'
+                : 'هنوز فاکتور تکمیل‌شده‌ای با این فیلتر وجود ندارد.'}
+            </div>
+          ) : (
+            visibleInvoices.map((invoice) => {
+              const paymentStatus = isCentralAdmin
+                ? computePaymentOverdueStatus(invoice, nowMs)
+                : null;
+              const highlightRed = Boolean(isCentralAdmin && !invoice.cashCollected);
+              const isOwnWarehouseInvoice = invoice.sourceWarehouseId === activeWarehouse.id;
+              const invoiceTotal = invoice.items.reduce(
+                (sum, it) => sum + (it.salePrice !== null ? it.salePrice * it.quantity : 0),
+                0,
+              );
 
-        {incomingTransfers.length === 0 ? (
-          <div className="bg-white border border-[#E6E4DD] rounded-xl p-8 text-center text-xs text-[#64645F]">
-            {tab === 'PENDING'
-              ? 'حواله وارده در انتظار وصول برای این انبار وجود ندارد.'
-              : 'هنوز حواله وارده تکمیل‌شده‌ای ثبت نشده است.'}
-          </div>
-        ) : (
-          incomingTransfers.map((voucher) => (
-            <div
-              key={voucher.id}
-              className="bg-white border border-[#E6E4DD] rounded-xl overflow-hidden"
-            >
-              <div className="px-5 py-4 border-b border-[#E6E4DD] flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-3 text-xs">
-                  <span className="font-bold text-sm text-[#18181B] font-latin" dir="ltr">
-                    {voucher.documentNumber}
-                  </span>
-                  <span aria-hidden="true" className="text-[#E6E4DD]">|</span>
-                  <span className="text-[#64645F]">
-                    از: <strong className="text-[#18181B]">{whNameMap.get(voucher.sourceWarehouseId)}</strong>
-                  </span>
-                  <span aria-hidden="true" className="text-[#64645F]">·</span>
-                  <span className="font-latin text-[#64645F]" dir="ltr">
-                    {voucher.date}
-                  </span>
-                  <span aria-hidden="true" className="text-[#64645F]">·</span>
-                  {voucher.status === 'PENDING' ? (
-                    <span className="inline-flex items-center gap-1 text-[#B45309] font-medium">
-                      <Clock className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>در انتظار وصول</span>
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 text-[#047857] font-medium">
-                      <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>وصول کامل</span>
-                    </span>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => onOpenPrint({ type: 'TRANSFER', voucher })}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0F3D3E] border border-[#E6E4DD] hover:border-[#0F3D3E] rounded-lg transition-colors whitespace-nowrap"
+              return (
+                <div
+                  key={invoice.id}
+                  className={`bg-white rounded-xl overflow-hidden ${
+                    highlightRed
+                      ? 'border-2 border-[#DC2626]/60 shadow-xs'
+                      : 'border border-[#E6E4DD]'
+                  }`}
                 >
-                  <Printer className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>چاپ حواله A4</span>
-                </button>
-              </div>
+                  {/* Admin Unpaid / Overdue Alarm Top Ribbon */}
+                  {highlightRed && paymentStatus && (
+                    <div
+                      className={`px-5 py-2.5 border-b flex flex-wrap items-center justify-between gap-3 text-xs ${
+                        paymentStatus.isOverdue
+                          ? 'bg-[#DC2626] text-white border-[#B91C1C]'
+                          : 'bg-[#FEF2F2] text-[#DC2626] border-[#FECACA]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 font-semibold">
+                        <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        <span>{paymentStatus.label}</span>
+                      </div>
 
-              <div className="divide-y divide-[#E6E4DD]">
-                {voucher.items.map((item) => (
-                  <div
-                    key={item.id}
-                    className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-4"
-                  >
-                    <div className="flex flex-wrap items-center gap-3 text-sm">
-                      <span dir="ltr" className="font-medium text-[#18181B]">
-                        {item.productName}
-                      </span>
-                      <span className="text-xs text-[#64645F] tabular-nums">
-                        تعداد: <strong className="text-[#18181B]">{formatNumber(item.quantity)}</strong> {item.unit}
-                      </span>
-                      <span className="text-xs text-[#64645F]">
-                        انقضا: <span dir="ltr" className="font-latin text-[#18181B]">{item.expiryDate}</span>
-                      </span>
-                    </div>
-
-                    <div>
-                      {item.confirmed ? (
-                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#047857] bg-[#ECFDF5] border border-[#A7F3D0] px-3 py-1.5 rounded-lg">
-                          <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>وصول شد ({item.confirmedAt})</span>
+                      <div className="flex items-center gap-3">
+                        <span className="tabular-nums font-semibold">
+                          مبلغ فاکتور: {formatToman(invoiceTotal)}
                         </span>
-                      ) : (
                         <button
                           type="button"
-                          onClick={() => handleConfirmTransferItem(voucher.id, item.id)}
-                          aria-label={`تایید وصول ${item.productName}`}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#0F3D3E] hover:bg-[#0A2B2C] rounded-lg transition-colors"
+                          onClick={() => handleConfirmCashCollected(invoice.id)}
+                          aria-label={`تایید وصول نقدینگی ${invoice.documentNumber}`}
+                          className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-lg transition-colors whitespace-nowrap ${
+                            paymentStatus.isOverdue
+                              ? 'bg-white text-[#DC2626] hover:bg-[#FEE2E2]'
+                              : 'bg-[#047857] text-white hover:bg-[#065F46]'
+                          }`}
                         >
-                          <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>تایید وصول</span>
+                          <Wallet className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>تایید وصول نقدینگی</span>
                         </button>
-                      )}
+                      </div>
                     </div>
+                  )}
+
+                  {/* Invoice Card Header */}
+                  <div className="px-5 py-4 border-b border-[#E6E4DD] flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-3 text-xs">
+                        <span className="font-bold text-sm text-[#18181B] font-latin" dir="ltr">
+                          {invoice.documentNumber}
+                        </span>
+                        <span aria-hidden="true" className="text-[#E6E4DD]">|</span>
+                        <span className="text-[#64645F]">
+                          خریدار: <strong className="text-[#18181B]">{invoice.customerName}</strong>
+                        </span>
+                        <span aria-hidden="true" className="text-[#64645F]">·</span>
+                        <span className="text-[#64645F]">
+                          انبار ارسال:{' '}
+                          <strong className="text-[#18181B]">
+                            {whNameMap.get(invoice.sourceWarehouseId)}
+                          </strong>
+                        </span>
+                        <span aria-hidden="true" className="text-[#64645F]">·</span>
+                        {invoice.status === 'PENDING_DELIVERY' ? (
+                          <span className="inline-flex items-center gap-1 text-[#B45309] font-medium">
+                            <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>در انتظار تحویل به مشتری</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[#047857] font-medium">
+                            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>
+                              تحویل شده
+                              {invoice.actualDeliveryDate
+                                ? ` (${invoice.actualDeliveryDate}${
+                                    invoice.actualDeliveryTime
+                                      ? ` ساعت ${invoice.actualDeliveryTime}`
+                                      : ''
+                                  })`
+                                : ''}
+                            </span>
+                          </span>
+                        )}
+                        {isCentralAdmin && invoice.cashCollected && (
+                          <span className="inline-flex items-center gap-1 text-[#047857] bg-[#ECFDF5] border border-[#A7F3D0] px-2 py-0.5 rounded-md font-medium">
+                            <Wallet className="w-3 h-3" aria-hidden="true" />
+                            <span>وصول نقدینگی تایید شد</span>
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Delivery & Customer Info Strip */}
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#64645F]">
+                        {invoice.customerPhone && (
+                          <span dir="ltr" className="font-latin">
+                            تلفن: {invoice.customerPhone}
+                          </span>
+                        )}
+                        {invoice.customerAddress && (
+                          <span>آدرس: {invoice.customerAddress}</span>
+                        )}
+                        <span>
+                          مهلت پرداخت:{' '}
+                          <strong className="text-[#18181B] tabular-nums">
+                            {formatNumber(invoice.paymentTermDays ?? 0)} روز
+                          </strong>
+                        </span>
+                        {invoice.requestedDeliveryDate && (
+                          <span>
+                            تحویل درخواستی:{' '}
+                            <strong dir="ltr" className="font-latin text-[#18181B]">
+                              {invoice.requestedDeliveryDate}
+                            </strong>
+                            {invoice.deliveryTimeWindow ? ` (${invoice.deliveryTimeWindow})` : ''}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenPrint({ type: 'SALE', invoice })}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1D4ED8] border border-[#E6E4DD] hover:border-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>چاپ فاکتور A4</span>
+                    </button>
                   </div>
-                ))}
-              </div>
+
+                  {/* Invoice Line Items */}
+                  <div className="divide-y divide-[#E6E4DD]">
+                    {invoice.items.map((item) => {
+                      const draftDate = deliveryDateDrafts[item.id] ?? getTodayIsoDate();
+                      const draftTime = deliveryTimeDrafts[item.id] ?? getCurrentTimeHHMM();
+                      const bonusQty = item.bonusQty ?? 0;
+
+                      return (
+                        <div
+                          key={item.id}
+                          className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-4"
+                        >
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm">
+                            <span dir="ltr" className="font-semibold text-[#18181B]">
+                              {item.productName}
+                            </span>
+                            <span className="text-xs text-[#64645F] tabular-nums">
+                              تعداد:{' '}
+                              <strong className="text-[#18181B]">
+                                {formatNumber(item.quantity)}
+                              </strong>{' '}
+                              {item.unit}
+                            </span>
+                            {bonusQty > 0 && (
+                              <span className="text-xs font-medium text-[#047857] bg-[#ECFDF5] border border-[#A7F3D0] px-2 py-0.5 rounded-md tabular-nums">
+                                + {formatNumber(bonusQty)} اشانتیون (بدون قیمت)
+                              </span>
+                            )}
+                            <span className="text-xs text-[#64645F]">
+                              انقضا:{' '}
+                              <span dir="ltr" className="font-latin text-[#18181B]">
+                                {formatExpiryDisplay(item.expiryDate)}
+                              </span>
+                            </span>
+                            {/* Sale price STRICTLY ADMIN ONLY — never in DOM for BRANCH_USER */}
+                            {isAdmin && (
+                              <span className="text-xs text-[#64645F] tabular-nums">
+                                قیمت واحد:{' '}
+                                <strong className="text-[#18181B]">
+                                  {item.salePrice !== null
+                                    ? formatToman(item.salePrice)
+                                    : 'در انتظار ثبت قیمت فروش'}
+                                </strong>
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            {item.delivered ? (
+                              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#047857] bg-[#ECFDF5] border border-[#A7F3D0] px-3 py-1.5 rounded-lg">
+                                <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>
+                                  تحویل شد ({item.actualDeliveryDate || item.deliveredAt?.slice(0, 10)}
+                                  {item.actualDeliveryTime ? ` · ${item.actualDeliveryTime}` : ''})
+                                </span>
+                              </span>
+                            ) : isOwnWarehouseInvoice || isAdmin ? (
+                              <div className="flex flex-wrap items-center gap-2">
+                                <input
+                                  type="date"
+                                  dir="ltr"
+                                  aria-label={`تاریخ تحویل واقعی ${item.productName}`}
+                                  value={draftDate}
+                                  onChange={(e) =>
+                                    setDeliveryDateDrafts((prev) => ({
+                                      ...prev,
+                                      [item.id]: e.target.value,
+                                    }))
+                                  }
+                                  className="bg-[#F8F7F4] border border-[#E6E4DD] rounded-md px-2 py-1.5 text-xs font-latin focus:outline-none focus:border-[#1D4ED8]"
+                                />
+                                <input
+                                  type="time"
+                                  dir="ltr"
+                                  aria-label={`ساعت تحویل واقعی ${item.productName}`}
+                                  value={draftTime}
+                                  onChange={(e) =>
+                                    setDeliveryTimeDrafts((prev) => ({
+                                      ...prev,
+                                      [item.id]: e.target.value,
+                                    }))
+                                  }
+                                  className="bg-[#F8F7F4] border border-[#E6E4DD] rounded-md px-2 py-1.5 text-xs font-latin focus:outline-none focus:border-[#1D4ED8]"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleConfirmSaleItem(invoice.id, item.id)}
+                                  aria-label={`تایید تحویل به مشتری ${item.productName}`}
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap"
+                                >
+                                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>تایید تحویل به مشتری</span>
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="text-xs text-[#B45309] font-medium">
+                                در انتظار تحویل توسط {whNameMap.get(invoice.sourceWarehouseId)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </section>
+      )}
+
+      {/* ===================================================================
+          SUB-TAB 3: حواله‌های بین‌انباری
+         =================================================================== */}
+      {activeCategory === 'TRANSFERS' && (
+        <section className="space-y-4">
+          {incomingTransfers.length === 0 ? (
+            <div className="bg-white border border-[#E6E4DD] rounded-xl p-10 text-center text-xs text-[#64645F]">
+              {statusTab === 'PENDING'
+                ? 'حواله وارده در انتظار وصول برای این انبار وجود ندارد.'
+                : 'هنوز حواله وارده تکمیل‌شده‌ای ثبت نشده است.'}
             </div>
-          ))
-        )}
-      </section>
-
-      {/* Section 2: Sales Invoices Ready for Delivery */}
-      <section className="space-y-4">
-        <h3 className="text-sm font-semibold text-[#18181B]">
-          ۲. فاکتورهای فروش آماده تحویل ({formatNumber(outgoingSales.length)})
-        </h3>
-
-        {outgoingSales.length === 0 ? (
-          <div className="bg-white border border-[#E6E4DD] rounded-xl p-8 text-center text-xs text-[#64645F]">
-            {tab === 'PENDING'
-              ? 'فاکتور فروشی در انتظار تحویل به مشتری در این انبار وجود ندارد.'
-              : 'هنوز فاکتور فروش تحویل‌شده‌ای ثبت نشده است.'}
-          </div>
-        ) : (
-          outgoingSales.map((invoice) => (
-            <div
-              key={invoice.id}
-              className="bg-white border border-[#E6E4DD] rounded-xl overflow-hidden"
-            >
-              <div className="px-5 py-4 border-b border-[#E6E4DD] flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-3 text-xs">
-                  <span className="font-bold text-sm text-[#18181B] font-latin" dir="ltr">
-                    {invoice.documentNumber}
-                  </span>
-                  <span aria-hidden="true" className="text-[#E6E4DD]">|</span>
-                  <span className="text-[#64645F]">
-                    مشتری: <strong className="text-[#18181B]">{invoice.customerName}</strong>
-                  </span>
-                  <span aria-hidden="true" className="text-[#64645F]">·</span>
-                  <span className="font-latin text-[#64645F]" dir="ltr">
-                    {invoice.date}
-                  </span>
-                  {invoice.note && (
-                    <>
-                      <span aria-hidden="true" className="text-[#64645F]">·</span>
-                      <span className="text-[#64645F]">{invoice.note}</span>
-                    </>
-                  )}
-                  <span aria-hidden="true" className="text-[#64645F]">·</span>
-                  {invoice.status === 'PENDING_DELIVERY' ? (
-                    <span className="inline-flex items-center gap-1 text-[#B45309] font-medium">
-                      <Clock className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>در انتظار تحویل به مشتری</span>
+          ) : (
+            incomingTransfers.map((voucher) => (
+              <div
+                key={voucher.id}
+                className="bg-white border border-[#E6E4DD] rounded-xl overflow-hidden"
+              >
+                <div className="px-5 py-4 border-b border-[#E6E4DD] flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-3 text-xs">
+                    <span className="font-bold text-sm text-[#18181B] font-latin" dir="ltr">
+                      {voucher.documentNumber}
                     </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 text-[#047857] font-medium">
-                      <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>تحویل شده</span>
+                    <span aria-hidden="true" className="text-[#E6E4DD]">|</span>
+                    <span className="text-[#64645F]">
+                      از: <strong className="text-[#18181B]">{whNameMap.get(voucher.sourceWarehouseId)}</strong>
                     </span>
-                  )}
+                    <span aria-hidden="true" className="text-[#64645F]">·</span>
+                    <span className="font-latin text-[#64645F]" dir="ltr">
+                      {voucher.date}
+                    </span>
+                    <span aria-hidden="true" className="text-[#64645F]">·</span>
+                    {voucher.status === 'PENDING' ? (
+                      <span className="inline-flex items-center gap-1 text-[#B45309] font-medium">
+                        <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>در انتظار وصول</span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-[#047857] font-medium">
+                        <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>وصول کامل</span>
+                      </span>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => onOpenPrint({ type: 'TRANSFER', voucher })}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1D4ED8] border border-[#E6E4DD] hover:border-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>چاپ حواله A4</span>
+                  </button>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => onOpenPrint({ type: 'SALE', invoice })}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0F3D3E] border border-[#E6E4DD] hover:border-[#0F3D3E] rounded-lg transition-colors whitespace-nowrap"
-                >
-                  <Printer className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>چاپ فاکتور A4</span>
-                </button>
-              </div>
-
-              <div className="divide-y divide-[#E6E4DD]">
-                {invoice.items.map((item) => (
-                  <div
-                    key={item.id}
-                    className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-4"
-                  >
-                    <div className="flex flex-wrap items-center gap-3 text-sm">
-                      <span dir="ltr" className="font-medium text-[#18181B]">
-                        {item.productName}
-                      </span>
-                      <span className="text-xs text-[#64645F] tabular-nums">
-                        تعداد: <strong className="text-[#18181B]">{formatNumber(item.quantity)}</strong> {item.unit}
-                      </span>
-                      <span className="text-xs text-[#64645F]">
-                        انقضا: <span dir="ltr" className="font-latin text-[#18181B]">{item.expiryDate}</span>
-                      </span>
-                      {/* Sale price strictly ADMIN ONLY */}
-                      {isAdmin && (
+                <div className="divide-y divide-[#E6E4DD]">
+                  {voucher.items.map((item) => (
+                    <div
+                      key={item.id}
+                      className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-4"
+                    >
+                      <div className="flex flex-wrap items-center gap-3 text-sm">
+                        <span dir="ltr" className="font-medium text-[#18181B]">
+                          {item.productName}
+                        </span>
                         <span className="text-xs text-[#64645F] tabular-nums">
-                          قیمت فروش واحد:{' '}
-                          <strong className="text-[#18181B]">
-                            {item.salePrice !== null
-                              ? formatToman(item.salePrice)
-                              : 'در انتظار ثبت قیمت فروش'}
+                          تعداد: <strong className="text-[#18181B]">{formatNumber(item.quantity)}</strong> {item.unit}
+                        </span>
+                        <span className="text-xs text-[#64645F]">
+                          انقضا:{' '}
+                          <span dir="ltr" className="font-latin text-[#18181B]">
+                            {formatExpiryDisplay(item.expiryDate)}
+                          </span>
+                        </span>
+                      </div>
+
+                      <div>
+                        {item.confirmed ? (
+                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#047857] bg-[#ECFDF5] border border-[#A7F3D0] px-3 py-1.5 rounded-lg">
+                            <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>وصول شد ({item.confirmedAt})</span>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleConfirmTransferItem(voucher.id, item.id)}
+                            aria-label={`تایید وصول ${item.productName}`}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors"
+                          >
+                            <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>تایید وصول</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))
+          )}
+        </section>
+      )}
+
+      {/* ===================================================================
+          SUB-TAB 4: عودت از خریدار
+         =================================================================== */}
+      {activeCategory === 'RETURNS' && (
+        <section className="space-y-4">
+          {incomingReturns.length === 0 ? (
+            <div className="bg-white border border-[#E6E4DD] rounded-xl p-10 text-center text-xs text-[#64645F]">
+              {statusTab === 'PENDING'
+                ? 'سند عودت از خریدار در انتظار وصول برای این انبار وجود ندارد.'
+                : 'هنوز سند عودت وصول‌شده‌ای ثبت نشده است.'}
+            </div>
+          ) : (
+            incomingReturns.map((retDoc) => (
+              <div
+                key={retDoc.id}
+                className="bg-white border border-[#E6E4DD] rounded-xl overflow-hidden"
+              >
+                <div className="px-5 py-4 border-b border-[#E6E4DD] flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-3 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-bold text-sm text-[#18181B] font-latin" dir="ltr">
+                      <RotateCcw className="w-4 h-4 text-[#B45309]" aria-hidden="true" />
+                      <span>{retDoc.documentNumber}</span>
+                    </span>
+                    <span aria-hidden="true" className="text-[#E6E4DD]">|</span>
+                    <span className="text-[#64645F]">
+                      مرجع فاکتور:{' '}
+                      <strong dir="ltr" className="font-latin text-[#18181B]">
+                        {retDoc.originalInvoiceNumber}
+                      </strong>
+                    </span>
+                    <span aria-hidden="true" className="text-[#64645F]">·</span>
+                    <span className="text-[#64645F]">
+                      خریدار: <strong className="text-[#18181B]">{retDoc.customerName}</strong>
+                    </span>
+                    <span aria-hidden="true" className="text-[#64645F]">·</span>
+                    <span className="text-[#B45309] font-medium">دلیل: {retDoc.reason}</span>
+                  </div>
+                </div>
+
+                <div className="divide-y divide-[#E6E4DD]">
+                  {retDoc.items.map((item) => (
+                    <div
+                      key={item.id}
+                      className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-4"
+                    >
+                      <div className="flex flex-wrap items-center gap-3 text-sm">
+                        <span dir="ltr" className="font-medium text-[#18181B]">
+                          {item.productName}
+                        </span>
+                        <span className="text-xs text-[#64645F] tabular-nums">
+                          تعداد عودتی: <strong className="text-[#18181B]">{formatNumber(item.quantity)}</strong> {item.unit}
+                        </span>
+                        <span className="text-xs text-[#64645F]">
+                          انقضا:{' '}
+                          <span dir="ltr" className="font-latin text-[#18181B]">
+                            {formatExpiryDisplay(item.expiryDate)}
+                          </span>
+                        </span>
+                      </div>
+
+                      <div>
+                        {item.confirmed ? (
+                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#047857] bg-[#ECFDF5] border border-[#A7F3D0] px-3 py-1.5 rounded-lg">
+                            <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>وصول عودتی تایید شد ({item.confirmedAt})</span>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleConfirmReturnItem(retDoc.id, item.id)}
+                            aria-label={`تایید وصول عودتی ${item.productName}`}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors"
+                          >
+                            <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>تایید وصول عودتی</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))
+          )}
+        </section>
+      )}
+
+      {/* ===================================================================
+          SUB-TAB 5: چک و اسناد
+         =================================================================== */}
+      {activeCategory === 'CHECKS' && (
+        <section className="space-y-4">
+          {visibleChecksDocs.length === 0 ? (
+            <div className="bg-white border border-[#E6E4DD] rounded-xl p-10 text-center text-xs text-[#64645F]">
+              {statusTab === 'PENDING'
+                ? 'چک یا سندی در انتظار تایید وصول وجود ندارد.'
+                : 'هنوز چک یا سند وصول‌شده‌ای ثبت نشده است.'}
+            </div>
+          ) : (
+            <div className="bg-white border border-[#E6E4DD] rounded-xl overflow-hidden divide-y divide-[#E6E4DD]">
+              {visibleChecksDocs.map((doc) => (
+                <div
+                  key={doc.id}
+                  className="px-5 py-4 flex flex-wrap items-center justify-between gap-4"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                      <span
+                        className={`px-2 py-0.5 rounded-md font-semibold ${
+                          doc.type === 'CHECK'
+                            ? 'bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE]'
+                            : 'bg-[#F3F4F6] text-[#374151] border border-[#E5E7EB]'
+                        }`}
+                      >
+                        {CHECK_DOC_TYPE_LABELS[doc.type]}
+                      </span>
+                      <span className="font-bold text-sm text-[#18181B]">
+                        {doc.description}
+                      </span>
+                      {doc.documentNumber && (
+                        <span className="text-[#64645F]">
+                          شماره:{' '}
+                          <strong dir="ltr" className="font-latin text-[#18181B]">
+                            {doc.documentNumber}
+                          </strong>
+                        </span>
+                      )}
+                      {doc.amount !== null && doc.amount !== undefined && (
+                        <span className="font-semibold text-[#1D4ED8] tabular-nums">
+                          {formatToman(doc.amount)}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#64645F]">
+                      <span>
+                        ارسال‌کننده: <strong className="text-[#18181B]">{doc.senderName}</strong>
+                      </span>
+                      <span>
+                        محل ارسال:{' '}
+                        <strong className="text-[#18181B]">
+                          {whNameMap.get(doc.destinationWarehouseId) ?? '—'}
+                        </strong>
+                      </span>
+                      <span>
+                        تاریخ ارسال:{' '}
+                        <strong dir="ltr" className="font-latin text-[#18181B]">
+                          {doc.sentDate}
+                        </strong>
+                      </span>
+                      {doc.docDate && (
+                        <span>
+                          تاریخ سند/سررسید:{' '}
+                          <strong dir="ltr" className="font-latin text-[#18181B]">
+                            {doc.docDate}
                           </strong>
                         </span>
                       )}
                     </div>
-
-                    <div>
-                      {item.delivered ? (
-                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#047857] bg-[#ECFDF5] border border-[#A7F3D0] px-3 py-1.5 rounded-lg">
-                          <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>تحویل شد ({item.deliveredAt})</span>
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => handleConfirmSaleItem(invoice.id, item.id)}
-                          aria-label={`تایید تحویل به مشتری ${item.productName}`}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#0F3D3E] hover:bg-[#0A2B2C] rounded-lg transition-colors"
-                        >
-                          <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>تایید تحویل به مشتری</span>
-                        </button>
-                      )}
-                    </div>
                   </div>
-                ))}
-              </div>
-            </div>
-          ))
-        )}
-      </section>
 
-      {/* Section 3: Customer Returns Pending Confirmation */}
-      <section className="space-y-4">
-        <h3 className="text-sm font-semibold text-[#18181B]">
-          ۳. اقلام عودتی از خریدار{' '}
-          {tab === 'PENDING' ? '(در انتظار تایید وصول)' : '(وصول‌شده)'} (
-          {formatNumber(incomingReturns.length)})
-        </h3>
-
-        {incomingReturns.length === 0 ? (
-          <div className="bg-white border border-[#E6E4DD] rounded-xl p-8 text-center text-xs text-[#64645F]">
-            {tab === 'PENDING'
-              ? 'سند عودتی از خریدار در انتظار تایید وصول برای این انبار وجود ندارد.'
-              : 'هنوز سند عودتی تکمیل‌شده‌ای برای این انبار ثبت نشده است.'}
-          </div>
-        ) : (
-          incomingReturns.map((ret) => (
-            <div
-              key={ret.id}
-              className="bg-white border border-[#E6E4DD] rounded-xl overflow-hidden"
-            >
-              <div className="px-5 py-4 border-b border-[#E6E4DD] flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-3 text-xs">
-                  <span
-                    className="inline-flex items-center gap-1.5 font-bold text-sm text-[#18181B] font-latin"
-                    dir="ltr"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5 text-[#1D4ED8]" aria-hidden="true" />
-                    <span>{ret.documentNumber}</span>
-                  </span>
-                  <span aria-hidden="true" className="text-[#E6E4DD]">|</span>
-                  <span className="text-[#64645F]">
-                    مرجع فاکتور:{' '}
-                    <strong dir="ltr" className="font-latin text-[#18181B]">
-                      {ret.originalInvoiceNumber}
-                    </strong>
-                  </span>
-                  <span aria-hidden="true" className="text-[#64645F]">·</span>
-                  <span className="text-[#64645F]">
-                    خریدار: <strong className="text-[#18181B]">{ret.customerName}</strong>
-                  </span>
-                  <span aria-hidden="true" className="text-[#64645F]">·</span>
-                  <span className="text-[#64645F]">
-                    دلیل عودت: <strong className="text-[#B45309]">{ret.reason}</strong>
-                  </span>
-                  <span aria-hidden="true" className="text-[#64645F]">·</span>
-                  <span className="font-latin text-[#64645F]" dir="ltr">
-                    {ret.date}
-                  </span>
-                  <span aria-hidden="true" className="text-[#64645F]">·</span>
-                  {ret.status === 'PENDING' ? (
-                    <span className="inline-flex items-center gap-1 text-[#B45309] font-medium">
-                      <Clock className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>در انتظار تایید وصول</span>
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 text-[#047857] font-medium">
-                      <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>وصول کامل عودتی</span>
-                    </span>
-                  )}
+                  <div>
+                    {doc.status === 'RECEIVED' ? (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#047857] bg-[#ECFDF5] border border-[#A7F3D0] px-3 py-1.5 rounded-lg">
+                        <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>وصول شد ({doc.receivedAt})</span>
+                      </span>
+                    ) : isCentralAdmin ? (
+                      <button
+                        type="button"
+                        onClick={() => handleConfirmCheckReceipt(doc.id)}
+                        aria-label={`تایید وصول سند ${doc.description}`}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap"
+                      >
+                        <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>تایید وصول</span>
+                      </button>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#B45309] bg-[#FFFBEB] border border-[#FDE68A] px-3 py-1.5 rounded-lg">
+                        <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>در انتظار تایید وصول مدیریت</span>
+                      </span>
+                    )}
+                  </div>
                 </div>
-              </div>
-
-              <div className="divide-y divide-[#E6E4DD]">
-                {ret.items.map((item) => (
-                  <div
-                    key={item.id}
-                    className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-4"
-                  >
-                    <div className="flex flex-wrap items-center gap-3 text-sm">
-                      <span dir="ltr" className="font-medium text-[#18181B]">
-                        {item.productName}
-                      </span>
-                      <span className="text-xs text-[#64645F] tabular-nums">
-                        تعداد عودتی:{' '}
-                        <strong className="text-[#18181B]">{formatNumber(item.quantity)}</strong>{' '}
-                        {item.unit}
-                      </span>
-                      <span className="text-xs text-[#64645F]">
-                        انقضا:{' '}
-                        <span dir="ltr" className="font-latin text-[#18181B]">
-                          {item.expiryDate}
-                        </span>
-                      </span>
-                    </div>
-
-                    <div>
-                      {item.confirmed ? (
-                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#047857] bg-[#ECFDF5] border border-[#A7F3D0] px-3 py-1.5 rounded-lg">
-                          <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>وصول عودتی شد ({item.confirmedAt})</span>
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => handleConfirmReturnItem(ret.id, item.id)}
-                          aria-label={`تایید وصول عودتی ${item.productName}`}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors"
-                        >
-                          <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>تایید وصول عودتی</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
+              ))}
             </div>
-          ))
-        )}
-      </section>
-
-      {/* Section 4: Outgoing Pending Transfers (Read-Only Visibility for Source Warehouse) */}
-      {tab === 'PENDING' && outgoingPendingTransfers.length > 0 && (
-        <section className="space-y-3 pt-2">
-          <h3 className="text-sm font-semibold text-[#64645F]">
-            حواله‌های ارسالی از این انبار (در انتظار تایید مقصد)
-          </h3>
-          {outgoingPendingTransfers.map((voucher) => (
-            <div
-              key={voucher.id}
-              className="bg-white border border-[#E6E4DD] rounded-xl px-5 py-4 flex flex-wrap items-center justify-between gap-3 text-xs"
-            >
-              <div className="flex flex-wrap items-center gap-3">
-                <span className="font-bold text-[#18181B] font-latin" dir="ltr">
-                  {voucher.documentNumber}
-                </span>
-                <span className="text-[#64645F]">
-                  مقصد: <strong className="text-[#18181B]">{whNameMap.get(voucher.destinationWarehouseId)}</strong>
-                </span>
-                <span className="text-[#64645F]">·</span>
-                <span className="text-[#B45309]">
-                  {voucher.items.filter((i) => !i.confirmed).length} قلم در انتظار وصول در مقصد
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => onOpenPrint({ type: 'TRANSFER', voucher })}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0F3D3E] border border-[#E6E4DD] hover:border-[#0F3D3E] rounded-lg"
-              >
-                <Printer className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>چاپ حواله A4</span>
-              </button>
-            </div>
-          ))}
+          )}
         </section>
       )}
     </div>

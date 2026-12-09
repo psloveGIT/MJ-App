@@ -3,19 +3,26 @@ import {
   ArrowRight,
   Building2,
   ClipboardPlus,
+  FileCheck2,
   Home,
+  Inbox,
   Lock,
   LogOut,
   Menu,
+  Users,
   Warehouse as WarehouseIcon,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   canUserAccessBranchesHub,
+  canUserAccessChecksDocs,
+  canUserAccessCustomers,
+  canUserAccessMarketerCartable,
   canUserAccessOrderEntry,
   canUserAccessWarehouse,
   getCartableBadgeCount,
+  getMarketerCartableBadgeCount,
 } from '../core/domainLogic';
 import { moduleRegistry } from '../core/moduleRegistry';
 import type { AppRoute } from '../core/navigation';
@@ -54,6 +61,9 @@ export const GlobalHeader: React.FC<GlobalHeaderProps> = ({
   const isMarketer = currentUser.role === 'MARKETER';
   const canOrderEntry = canUserAccessOrderEntry(currentUser);
   const canBranches = canUserAccessBranchesHub(currentUser);
+  const canCustomers = canUserAccessCustomers(currentUser);
+  const canChecksDocs = canUserAccessChecksDocs(currentUser);
+  const canMarketerCartable = canUserAccessMarketerCartable(currentUser);
 
   const centralWarehouse = useMemo(
     () => state.warehouses.find((w) => w.isCentral),
@@ -68,6 +78,9 @@ export const GlobalHeader: React.FC<GlobalHeaderProps> = ({
     isAdmin && centralWarehouse
       ? getCartableBadgeCount(state, centralWarehouse.id)
       : 0;
+  const marketerBadge = canMarketerCartable
+    ? getMarketerCartableBadgeCount(state, currentUser)
+    : 0;
 
   const handleMenuNavigate = (route: AppRoute) => {
     setMenuOpen(false);
@@ -161,7 +174,6 @@ export const GlobalHeader: React.FC<GlobalHeaderProps> = ({
           aria-modal="true"
           aria-labelledby="main-menu-drawer-title"
         >
-          {/* Backdrop */}
           <button
             type="button"
             aria-label="بستن منوی اصلی"
@@ -169,7 +181,6 @@ export const GlobalHeader: React.FC<GlobalHeaderProps> = ({
             className="fixed inset-0 bg-black/35 cursor-default"
           />
 
-          {/* Slide-over panel (RTL start = right edge) */}
           <aside className="relative z-10 w-full max-w-sm bg-white border-l border-[#E6E4DD] h-full flex flex-col">
             <div className="px-5 py-4 border-b border-[#E6E4DD] flex items-center justify-between">
               <div className="flex items-center gap-2.5">
@@ -194,7 +205,7 @@ export const GlobalHeader: React.FC<GlobalHeaderProps> = ({
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 space-y-5">
-              {/* Home & Order Entry Links */}
+              {/* Global Modules Section */}
               <div className="space-y-1.5">
                 <button
                   type="button"
@@ -230,6 +241,75 @@ export const GlobalHeader: React.FC<GlobalHeaderProps> = ({
                   {!canOrderEntry && (
                     <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   )}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!canMarketerCartable}
+                  onClick={() =>
+                    canMarketerCartable &&
+                    handleMenuNavigate({ view: 'MARKETER_CARTABLE' })
+                  }
+                  className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+                    !canMarketerCartable
+                      ? 'bg-[#F3F4F6] text-[#9CA3AF] cursor-not-allowed'
+                      : currentRoute.view === 'MARKETER_CARTABLE'
+                        ? 'bg-[#1D4ED8] text-white'
+                        : 'text-[#18181B] hover:bg-[#EFF6FF] hover:text-[#1D4ED8]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    <Inbox className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>کارتابل بازاریاب</span>
+                  </span>
+                  {!canMarketerCartable ? (
+                    <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  ) : marketerBadge > 0 ? (
+                    <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 text-[10px] font-semibold tabular-nums rounded-full bg-[#DC2626] text-white">
+                      {marketerBadge}
+                    </span>
+                  ) : null}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!canCustomers}
+                  onClick={() =>
+                    canCustomers && handleMenuNavigate({ view: 'CUSTOMERS' })
+                  }
+                  className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+                    !canCustomers
+                      ? 'bg-[#F3F4F6] text-[#9CA3AF] cursor-not-allowed'
+                      : currentRoute.view === 'CUSTOMERS'
+                        ? 'bg-[#1D4ED8] text-white'
+                        : 'text-[#18181B] hover:bg-[#EFF6FF] hover:text-[#1D4ED8]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    <Users className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>مشتریان</span>
+                  </span>
+                  {!canCustomers && (
+                    <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!canChecksDocs}
+                  onClick={() =>
+                    canChecksDocs && handleMenuNavigate({ view: 'CHECKS_DOCS' })
+                  }
+                  className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+                    currentRoute.view === 'CHECKS_DOCS'
+                      ? 'bg-[#1D4ED8] text-white'
+                      : 'text-[#18181B] hover:bg-[#EFF6FF] hover:text-[#1D4ED8]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    <FileCheck2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>کارتابل چک و اسناد</span>
+                  </span>
                 </button>
               </div>
 

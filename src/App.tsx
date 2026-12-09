@@ -10,9 +10,13 @@ import { WarehouseSelectorGrid } from './components/WarehouseSelectorGrid';
 import { AppProvider, useApp } from './context/AppContext';
 import {
   canUserAccessBranchesHub,
+  canUserAccessChecksDocs,
+  canUserAccessCustomers,
+  canUserAccessMarketerCartable,
   canUserAccessOrderEntry,
   canUserAccessWarehouse,
   getCartableBadgeCount,
+  getMarketerCartableBadgeCount,
 } from './core/domainLogic';
 import { moduleRegistry } from './core/moduleRegistry';
 import {
@@ -36,7 +40,6 @@ const AuthenticatedShell: React.FC = () => {
     [state.warehouses],
   );
 
-  // Reset navigation stack to Home screen whenever the authenticated user changes
   useEffect(() => {
     setNavStack(createInitialNavStack());
   }, [currentUser?.id]);
@@ -45,7 +48,6 @@ const AuthenticatedShell: React.FC = () => {
     return <LoginScreen />;
   }
 
-  // Mandatory First-Login Password Change Gate
   if (currentUser.mustChangePassword) {
     return <PasswordChangeGate />;
   }
@@ -53,11 +55,22 @@ const AuthenticatedShell: React.FC = () => {
   const currentRoute = getCurrentRoute(navStack);
 
   const navigateTo = (next: AppRoute) => {
-    // Enforce strict RBAC guards before pushing any route
     if (next.view === 'BRANCH_LIST' && !canUserAccessBranchesHub(currentUser)) {
       return;
     }
     if (next.view === 'ORDER_ENTRY' && !canUserAccessOrderEntry(currentUser)) {
+      return;
+    }
+    if (next.view === 'CUSTOMERS' && !canUserAccessCustomers(currentUser)) {
+      return;
+    }
+    if (next.view === 'CHECKS_DOCS' && !canUserAccessChecksDocs(currentUser)) {
+      return;
+    }
+    if (
+      next.view === 'MARKETER_CARTABLE' &&
+      !canUserAccessMarketerCartable(currentUser)
+    ) {
       return;
     }
     if (next.view === 'WAREHOUSE_HUB' || next.view === 'MODULE') {
@@ -88,13 +101,23 @@ const AuthenticatedShell: React.FC = () => {
         .reduce((sum, w) => sum + getCartableBadgeCount(state, w.id), 0)
     : 0;
 
+  const marketerRejectedCount = canUserAccessMarketerCartable(currentUser)
+    ? getMarketerCartableBadgeCount(state, currentUser)
+    : 0;
+
   const activeWarehouse =
     currentRoute.view === 'WAREHOUSE_HUB' || currentRoute.view === 'MODULE'
       ? state.warehouses.find((w) => w.id === currentRoute.warehouseId) ?? null
       : null;
 
-  const orderEntryPlugin = moduleRegistry.getGlobalPluginById('order-entry');
-  const OrderEntryComponent = orderEntryPlugin?.component ?? null;
+  const OrderEntryComponent =
+    moduleRegistry.getGlobalPluginById('order-entry')?.component ?? null;
+  const CustomersComponent =
+    moduleRegistry.getGlobalPluginById('customers')?.component ?? null;
+  const ChecksDocsComponent =
+    moduleRegistry.getGlobalPluginById('checks-docs')?.component ?? null;
+  const MarketerCartableComponent =
+    moduleRegistry.getGlobalPluginById('marketer-cartable')?.component ?? null;
 
   return (
     <div className="min-h-screen bg-[#F8F7F4] text-[#18181B]">
@@ -117,11 +140,17 @@ const AuthenticatedShell: React.FC = () => {
           centralWarehouseId={centralWarehouse.id}
           centralPendingCount={centralPendingCount}
           branchPendingTotal={branchPendingTotal}
+          marketerRejectedCount={marketerRejectedCount}
           onEnterCentral={(warehouseId) =>
             navigateTo({ view: 'WAREHOUSE_HUB', warehouseId })
           }
           onEnterBranches={() => navigateTo({ view: 'BRANCH_LIST' })}
           onEnterOrderEntry={() => navigateTo({ view: 'ORDER_ENTRY' })}
+          onEnterCustomers={() => navigateTo({ view: 'CUSTOMERS' })}
+          onEnterChecksDocs={() => navigateTo({ view: 'CHECKS_DOCS' })}
+          onEnterMarketerCartable={() =>
+            navigateTo({ view: 'MARKETER_CARTABLE' })
+          }
         />
       )}
 
@@ -129,6 +158,33 @@ const AuthenticatedShell: React.FC = () => {
         canUserAccessOrderEntry(currentUser) &&
         OrderEntryComponent && (
           <OrderEntryComponent
+            currentUser={currentUser}
+            onOpenPrint={setPrintDocument}
+          />
+        )}
+
+      {currentRoute.view === 'CUSTOMERS' &&
+        canUserAccessCustomers(currentUser) &&
+        CustomersComponent && (
+          <CustomersComponent
+            currentUser={currentUser}
+            onOpenPrint={setPrintDocument}
+          />
+        )}
+
+      {currentRoute.view === 'CHECKS_DOCS' &&
+        canUserAccessChecksDocs(currentUser) &&
+        ChecksDocsComponent && (
+          <ChecksDocsComponent
+            currentUser={currentUser}
+            onOpenPrint={setPrintDocument}
+          />
+        )}
+
+      {currentRoute.view === 'MARKETER_CARTABLE' &&
+        canUserAccessMarketerCartable(currentUser) &&
+        MarketerCartableComponent && (
+          <MarketerCartableComponent
             currentUser={currentUser}
             onOpenPrint={setPrintDocument}
           />

@@ -1,10 +1,16 @@
-import { getCartableBadgeCount } from './domainLogic';
+import {
+  getCartableBadgeCount,
+  getMarketerCartableBadgeCount,
+} from './domainLogic';
 import type {
   AppModulePlugin,
   GlobalModulePlugin,
   User,
   Warehouse,
 } from './types';
+import { ChecksDocsPlugin } from '../modules/checks-docs/ChecksDocsPlugin';
+import { CustomersPlugin } from '../modules/customers/CustomersPlugin';
+import { MarketerCartablePlugin } from '../modules/marketer-cartable/MarketerCartablePlugin';
 import { OrderEntryPlugin } from '../modules/order-entry/OrderEntryPlugin';
 import { CartablePlugin } from '../plugins/CartablePlugin';
 import { InventoryOutPlugin } from '../plugins/InventoryOutPlugin';
@@ -109,7 +115,7 @@ moduleRegistry.register({
   component: UsersPlugin,
 });
 
-// Register global Order Entry plugin (accessible to MARKETER & ADMIN)
+// Register Global Plugins (Home Screen & Main Menu)
 moduleRegistry.registerGlobal({
   id: 'order-entry',
   label: 'ثبت سفارش',
@@ -117,4 +123,32 @@ moduleRegistry.registerGlobal({
   allowedRoles: ['MARKETER', 'ADMIN'],
   warehouseScope: 'GLOBAL',
   component: OrderEntryPlugin,
+});
+
+moduleRegistry.registerGlobal({
+  id: 'customers',
+  label: 'مشتریان',
+  order: 2,
+  allowedRoles: ['ADMIN'],
+  warehouseScope: 'GLOBAL',
+  component: CustomersPlugin,
+});
+
+moduleRegistry.registerGlobal({
+  id: 'checks-docs',
+  label: 'کارتابل چک و اسناد',
+  order: 3,
+  allowedRoles: ['ADMIN', 'BRANCH_USER', 'MARKETER'],
+  warehouseScope: 'GLOBAL',
+  component: ChecksDocsPlugin,
+});
+
+moduleRegistry.registerGlobal({
+  id: 'marketer-cartable',
+  label: 'کارتابل بازاریاب',
+  order: 4,
+  allowedRoles: ['MARKETER', 'ADMIN'],
+  warehouseScope: 'GLOBAL',
+  getBadgeCount: (state, user) => getMarketerCartableBadgeCount(state, user),
+  component: MarketerCartablePlugin,
 });

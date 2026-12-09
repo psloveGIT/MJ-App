@@ -13,6 +13,7 @@ import { useApp } from '../context/AppContext';
 import {
   buildInventoryMatrixRows,
   evaluateExpiryStatus,
+  formatExpiryDisplay,
   formatNumber,
   formatToman,
   getAllowedSourceWarehouses,
@@ -353,7 +354,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                           <div className="inline-flex items-center gap-1.5 bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] px-2 py-0.5 rounded-md text-xs">
                             <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                             <span dir="ltr" className="font-latin font-medium">
-                              {row.expiryDate}
+                              {formatExpiryDisplay(row.expiryDate)}
                             </span>
                             <span>· {expiryEval.label}</span>
                           </div>
@@ -362,7 +363,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                             dir="ltr"
                             className="font-latin text-xs text-[#18181B] inline-block"
                           >
-                            {row.expiryDate}
+                            {formatExpiryDisplay(row.expiryDate)}
                           </span>
                         )}
                       </td>
@@ -713,7 +714,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                             >
                               {sourceBatches.map(({ batch, available }) => (
                                 <option key={batch.id} value={batch.id}>
-                                  {batch.productName} | انقضا: {batch.expiryDate} | قابل خروج:{' '}
+                                  {batch.productName} | انقضا: {formatExpiryDisplay(batch.expiryDate)} | قابل خروج:{' '}
                                   {available} {batch.unit}
                                 </option>
                               ))}
@@ -854,7 +855,7 @@ export const InventoryOutPlugin: React.FC<PluginComponentProps> = ({
                   </span>{' '}
                   · انقضا:{' '}
                   <span dir="ltr" className="font-latin text-[#18181B]">
-                    {notesModalRow.expiryDate}
+                    {formatExpiryDisplay(notesModalRow.expiryDate)}
                   </span>
                 </p>
               </div>

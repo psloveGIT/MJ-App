@@ -1,6 +1,9 @@
 import type {
   AppState,
   BatchReturnNote,
+  CheckDocRecord,
+  CheckDocType,
+  Customer,
   CustomerOrder,
   CustomerOrderItem,
   CustomerReturnDocument,
@@ -26,15 +29,48 @@ export function getTodayIsoDate(): string {
   return `${y}-${m}-${d}`;
 }
 
+export function getCurrentTimeHHMM(): string {
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export function formatExpiryDisplay(expiryDate: string): string {
+  return expiryDate && expiryDate.trim() ? expiryDate.trim() : '—';
+}
+
 export type ExpiryStatus = 'EXPIRED' | 'NEAR_EXPIRY' | 'NORMAL';
+
+/**
+ * Safely parses both YYYY-MM and YYYY-MM-DD expiry dates without ever returning NaN.
+ * Empty string "" is treated as no expiry date (NORMAL, never flagged as near-expiry).
+ */
+export function parseExpiryDateUtc(expiryDate: string): Date | null {
+  const trimmed = (expiryDate ?? '').trim();
+  if (!trimmed) return null;
+  if (/^\d{4}-\d{2}$/.test(trimmed)) {
+    const [y, m] = trimmed.split('-').map(Number);
+    if (!y || !m || m < 1 || m > 12) return null;
+    const d = new Date(Date.UTC(y, m - 1, 1));
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const [y, m, day] = trimmed.split('-').map(Number);
+    if (!y || !m || !day) return null;
+    const d = new Date(Date.UTC(y, m - 1, day));
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  return null;
+}
 
 export function evaluateExpiryStatus(
   expiryDate: string,
   referenceDate: string = getTodayIsoDate(),
 ): { status: ExpiryStatus; label: string | null; isAlert: boolean } {
-  const exp = new Date(`${expiryDate}T00:00:00Z`);
-  const ref = new Date(`${referenceDate}T00:00:00Z`);
-  if (Number.isNaN(exp.getTime()) || Number.isNaN(ref.getTime())) {
+  const exp = parseExpiryDateUtc(expiryDate);
+  const ref = parseExpiryDateUtc(referenceDate);
+  if (!exp || !ref) {
     return { status: 'NORMAL', label: null, isAlert: false };
   }
   if (exp.getTime() < ref.getTime()) {
@@ -46,6 +82,121 @@ export function evaluateExpiryStatus(
     return { status: 'NEAR_EXPIRY', label: 'نزدیک انقضا', isAlert: true };
   }
   return { status: 'NORMAL', label: null, isAlert: false };
+}
+
+/**
+ * Builds a deterministic local ISO timestamp from YYYY-MM-DD and HH:mm.
+ */
+export function buildDeliveryTimestampIso(dateStr: string, timeStr: string): string {
+  const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? dateStr : getTodayIsoDate();
+  const safeTime = /^\d{2}:\d{2}$/.test(timeStr) ? timeStr : getCurrentTimeHHMM();
+  const dt = new Date(`${safeDate}T${safeTime}:00`);
+  if (Number.isNaN(dt.getTime())) {
+    return new Date().toISOString();
+  }
+  return dt.toISOString();
+}
+
+export function addDaysToIsoTimestamp(isoTimestamp: string, days: number): string {
+  const baseMs = Date.parse(isoTimestamp);
+  if (Number.isNaN(baseMs)) {
+    return new Date(Date.now() + Math.max(0, days) * 24 * 60 * 60 * 1000).toISOString();
+  }
+  const dueMs = baseMs + Math.max(0, days) * 24 * 60 * 60 * 1000;
+  return new Date(dueMs).toISOString();
+}
+
+export interface PaymentOverdueStatus {
+  state: 'COLLECTED' | 'AWAITING_DELIVERY' | 'OVERDUE' | 'UPCOMING';
+  isRed: boolean;
+  isOverdue: boolean;
+  overdueDays: number;
+  overdueHours: number;
+  remainingDays: number;
+  remainingHours: number;
+  label: string;
+}
+
+/**
+ * Computes live payment collection / overdue alarm status strictly from:
+ * dueAt = deliveredAt + (paymentTermDays * 24 hours).
+ */
+export function computePaymentOverdueStatus(
+  invoice: SalesInvoice,
+  nowMs: number = Date.now(),
+): PaymentOverdueStatus {
+  if (invoice.cashCollected) {
+    return {
+      state: 'COLLECTED',
+      isRed: false,
+      isOverdue: false,
+      overdueDays: 0,
+      overdueHours: 0,
+      remainingDays: 0,
+      remainingHours: 0,
+      label: 'نقدینگی وصول شده',
+    };
+  }
+
+  if (invoice.status !== 'COMPLETED' || !invoice.deliveredAt) {
+    return {
+      state: 'AWAITING_DELIVERY',
+      isRed: true,
+      isOverdue: false,
+      overdueDays: 0,
+      overdueHours: 0,
+      remainingDays: 0,
+      remainingHours: 0,
+      label: 'در انتظار تحویل توسط انبار',
+    };
+  }
+
+  const dueIso =
+    invoice.dueAt ?? addDaysToIsoTimestamp(invoice.deliveredAt, invoice.paymentTermDays ?? 0);
+  const dueMs = Date.parse(dueIso);
+  if (Number.isNaN(dueMs)) {
+    return {
+      state: 'AWAITING_DELIVERY',
+      isRed: true,
+      isOverdue: false,
+      overdueDays: 0,
+      overdueHours: 0,
+      remainingDays: 0,
+      remainingHours: 0,
+      label: 'در انتظار وصول نقدینگی',
+    };
+  }
+
+  const HOUR_MS = 1000 * 60 * 60;
+  if (nowMs > dueMs) {
+    const totalOverdueHours = Math.max(0, Math.floor((nowMs - dueMs) / HOUR_MS));
+    const overdueDays = Math.floor(totalOverdueHours / 24);
+    const overdueHours = totalOverdueHours % 24;
+    return {
+      state: 'OVERDUE',
+      isRed: true,
+      isOverdue: true,
+      overdueDays,
+      overdueHours,
+      remainingDays: 0,
+      remainingHours: 0,
+      label: `آلارم تاخیر پرداخت: ${overdueDays} روز و ${overdueHours} ساعت تاخیر`,
+    };
+  }
+
+  const totalRemainingHours = Math.max(0, Math.ceil((dueMs - nowMs) / HOUR_MS));
+  const remainingDays = Math.floor(totalRemainingHours / 24);
+  const remainingHours = totalRemainingHours % 24;
+  return {
+    state: 'UPCOMING',
+    isRed: true,
+    isOverdue: false,
+    overdueDays: 0,
+    overdueHours: 0,
+    remainingDays,
+    remainingHours,
+    label: `مانده تا سررسید: ${remainingDays} روز و ${remainingHours} ساعت`,
+  };
 }
 
 /**
@@ -83,8 +234,20 @@ export function canUserAccessOrderEntry(user: User): boolean {
   return user.role === 'ADMIN' || user.role === 'MARKETER';
 }
 
+export function canUserAccessCustomers(user: User): boolean {
+  return user.role === 'ADMIN';
+}
+
+export function canUserAccessChecksDocs(_user: User): boolean {
+  return true;
+}
+
+export function canUserAccessMarketerCartable(user: User): boolean {
+  return user.role === 'MARKETER' || user.role === 'ADMIN';
+}
+
 /**
- * Total quantity committed to pending outgoing transfers + pending customer deliveries for a batch.
+ * Total quantity committed to pending outgoing transfers + pending customer deliveries (paid + bonus) for a batch.
  */
 export function getPendingOutgoingQty(
   batchId: string,
@@ -104,7 +267,7 @@ export function getPendingOutgoingQty(
     if (inv.status === 'COMPLETED') continue;
     for (const item of inv.items) {
       if (!item.delivered && item.sourceBatchId === batchId) {
-        pending += item.quantity;
+        pending += item.quantity + (item.bonusQty ?? 0);
       }
     }
   }
@@ -350,6 +513,48 @@ export function addReturnReasonToState(
   };
 }
 
+export function addCustomerToState(
+  state: AppState,
+  params: { name: string; phone: string; address: string },
+): { nextState: AppState; customer: Customer } {
+  const name = params.name.trim();
+  const phone = params.phone.trim();
+  const address = params.address.trim();
+
+  if (!name) {
+    throw new Error('نام خریدار / کلینیک / پزشک الزامی است.');
+  }
+  if (!phone) {
+    throw new Error('شماره تلفن خریدار الزامی است.');
+  }
+  if (!address) {
+    throw new Error('آدرس خریدار الزامی است.');
+  }
+
+  const existing = state.customers.find(
+    (c) => c.name.toLowerCase() === name.toLowerCase() && c.phone === phone,
+  );
+  if (existing) {
+    return { nextState: state, customer: existing };
+  }
+
+  const customer: Customer = {
+    id: `cust-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name,
+    phone,
+    address,
+    createdAt: getTodayIsoDate(),
+  };
+
+  return {
+    nextState: {
+      ...state,
+      customers: [customer, ...state.customers],
+    },
+    customer,
+  };
+}
+
 export interface StockInInput {
   warehouseId: string;
   entryDate: string;
@@ -374,8 +579,9 @@ export function applyStockIn(
   if (!Number.isFinite(input.quantity) || input.quantity <= 0) {
     throw new Error('تعداد ورود باید بزرگ‌تر از صفر باشد.');
   }
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.expiryDate)) {
-    throw new Error('فرمت تاریخ انقضا باید YYYY-MM-DD باشد.');
+  const trimmedExpiry = input.expiryDate.trim();
+  if (!/^\d{4}-\d{2}(-\d{2})?$/.test(trimmedExpiry)) {
+    throw new Error('فرمت تاریخ انقضا باید YYYY-MM یا YYYY-MM-DD باشد.');
   }
 
   let workingState = state;
@@ -395,7 +601,7 @@ export function applyStockIn(
     (b) =>
       b.warehouseId === input.warehouseId &&
       b.productName.toLowerCase() === trimmedName.toLowerCase() &&
-      b.expiryDate === input.expiryDate,
+      b.expiryDate === trimmedExpiry,
   );
 
   const fallbackCost =
@@ -425,7 +631,7 @@ export function applyStockIn(
       productName: trimmedName,
       quantity: input.quantity,
       unit: input.unit || 'عدد',
-      expiryDate: input.expiryDate,
+      expiryDate: trimmedExpiry,
       purchasePrice: normalizedPrice !== null ? normalizedPrice : fallbackCost,
       updatedAt: input.entryDate,
     };
@@ -441,7 +647,7 @@ export function applyStockIn(
     productName: trimmedName,
     quantity: input.quantity,
     unit: resultingBatch.unit,
-    expiryDate: input.expiryDate,
+    expiryDate: trimmedExpiry,
     purchasePrice: normalizedPrice,
     createdByUserId: input.user.id,
     createdByName: input.user.fullName,
@@ -479,7 +685,6 @@ export function createTransferVoucher(
     note?: string;
     items: TransferCreateItemInput[];
     user: User;
-    /** When initiated from Stock-In Case B ("سایر انبارها"), guard checks receiving destination access instead of source access */
     initiatedFromStockIn?: boolean;
   },
 ): { nextState: AppState; voucher: TransferVoucher } {
@@ -581,7 +786,7 @@ export function confirmTransferItem(
 
   const confirmedDate = params.confirmedDate ?? getTodayIsoDate();
 
-  let nextBatches = [...state.batches];
+  const nextBatches = [...state.batches];
   const srcIdx = nextBatches.findIndex((b) => b.id === item.sourceBatchId);
   if (srcIdx >= 0) {
     const srcBatch = nextBatches[srcIdx];
@@ -652,6 +857,7 @@ export function confirmTransferItem(
 export interface SaleCreateItemInput {
   sourceBatchId: string;
   quantity: number;
+  bonusQty?: number;
   salePrice: number | null;
 }
 
@@ -659,7 +865,13 @@ export function createSalesInvoice(
   state: AppState,
   params: {
     sourceWarehouseId: string;
+    customerId?: string;
     customerName: string;
+    customerPhone?: string;
+    customerAddress?: string;
+    paymentTermDays?: number;
+    requestedDeliveryDate?: string;
+    deliveryTimeWindow?: string;
     date: string;
     note?: string;
     items: SaleCreateItemInput[];
@@ -685,13 +897,18 @@ export function createSalesInvoice(
     if (!batch) {
       throw new Error('بچ کالای انتخاب‌شده در انبار مبدا یافت نشد.');
     }
+    const bonusQty = entry.bonusQty ?? 0;
     if (!Number.isFinite(entry.quantity) || entry.quantity <= 0) {
       throw new Error(`تعداد فروش برای ${batch.productName} معتبر نیست.`);
     }
+    if (!Number.isInteger(bonusQty) || bonusQty < 0) {
+      throw new Error(`تعداد اشانتیون برای ${batch.productName} نامعتبر است.`);
+    }
     const available = getAvailableQty(batch, state.transferVouchers, state.salesInvoices);
-    if (entry.quantity > available) {
+    const totalOut = entry.quantity + bonusQty;
+    if (totalOut > available) {
       throw new Error(
-        `موجودی قابل خروج ${batch.productName} (${available}) کمتر از مقدار درخواستی (${entry.quantity}) است.`,
+        `موجودی قابل خروج ${batch.productName} (${available}) کمتر از مجموع فروش و اشانتیون (${totalOut}) است.`,
       );
     }
 
@@ -710,6 +927,7 @@ export function createSalesInvoice(
       unit: batch.unit,
       expiryDate: batch.expiryDate,
       quantity: entry.quantity,
+      bonusQty,
       returnedQty: 0,
       unitPurchasePrice: batch.purchasePrice,
       salePrice: normalizedSalePrice,
@@ -722,7 +940,14 @@ export function createSalesInvoice(
     documentNumber: `FA-1405-${state.invoiceSeq}`,
     date: params.date,
     sourceWarehouseId: params.sourceWarehouseId,
+    customerId: params.customerId,
     customerName,
+    customerPhone: params.customerPhone?.trim() || undefined,
+    customerAddress: params.customerAddress?.trim() || undefined,
+    paymentTermDays: Math.max(0, Math.floor(params.paymentTermDays ?? 0)),
+    requestedDeliveryDate: params.requestedDeliveryDate || params.date,
+    deliveryTimeWindow: params.deliveryTimeWindow?.trim() || undefined,
+    cashCollected: false,
     items: invoiceItems,
     status: 'PENDING_DELIVERY',
     note: params.note?.trim() || undefined,
@@ -741,13 +966,20 @@ export function createSalesInvoice(
   return { nextState, invoice };
 }
 
+/**
+ * Warehousekeeper confirms delivery of a SalesInvoice item with Actual Delivery Date & Time:
+ * - Deducts (paidQty + bonusQty) physically from batch stock.
+ * - Stores actualDeliveryDate, actualDeliveryTime, deliveredAt ISO timestamp, and calculates dueAt = deliveredAt + paymentTermDays * 24h.
+ */
 export function confirmSaleItemDelivery(
   state: AppState,
   params: {
     invoiceId: string;
     itemId: string;
     user: User;
-    deliveredDate?: string;
+    actualDeliveryDate?: string;
+    actualDeliveryTime?: string;
+    deliveredDate?: string; // Back-compat alias
   },
 ): { nextState: AppState; invoice: SalesInvoice } {
   const invoice = state.salesInvoices.find((inv) => inv.id === params.invoiceId);
@@ -767,14 +999,18 @@ export function confirmSaleItemDelivery(
     return { nextState: state, invoice };
   }
 
-  const deliveredDate = params.deliveredDate ?? getTodayIsoDate();
+  const deliveryDate =
+    params.actualDeliveryDate || params.deliveredDate || getTodayIsoDate();
+  const deliveryTime = params.actualDeliveryTime || getCurrentTimeHHMM();
+  const deliveredAtIso = buildDeliveryTimestampIso(deliveryDate, deliveryTime);
+  const totalDeduct = item.quantity + (item.bonusQty ?? 0);
 
   const nextBatches = state.batches.map((b) =>
     b.id === item.sourceBatchId
       ? {
           ...b,
-          quantity: Math.max(0, b.quantity - item.quantity),
-          updatedAt: deliveredDate,
+          quantity: Math.max(0, b.quantity - totalDeduct),
+          updatedAt: deliveryDate,
         }
       : b,
   );
@@ -784,16 +1020,26 @@ export function confirmSaleItemDelivery(
       ? {
           ...it,
           delivered: true,
-          deliveredAt: deliveredDate,
+          deliveredAt: deliveredAtIso,
+          actualDeliveryDate: deliveryDate,
+          actualDeliveryTime: deliveryTime,
           deliveredByName: params.user.fullName,
         }
       : it,
   );
   const allDelivered = updatedItems.every((it) => it.delivered);
+  const dueAtIso = allDelivered
+    ? addDaysToIsoTimestamp(deliveredAtIso, invoice.paymentTermDays ?? 0)
+    : invoice.dueAt;
+
   const updatedInvoice: SalesInvoice = {
     ...invoice,
     items: updatedItems,
     status: allDelivered ? 'COMPLETED' : 'PENDING_DELIVERY',
+    actualDeliveryDate: allDelivered ? deliveryDate : invoice.actualDeliveryDate,
+    actualDeliveryTime: allDelivered ? deliveryTime : invoice.actualDeliveryTime,
+    deliveredAt: allDelivered ? deliveredAtIso : invoice.deliveredAt,
+    dueAt: dueAtIso,
   };
 
   const nextState: AppState = {
@@ -805,6 +1051,44 @@ export function confirmSaleItemDelivery(
   };
 
   return { nextState, invoice: updatedInvoice };
+}
+
+/**
+ * Admin confirms cash collection ("تایید وصول نقدینگی") for a Sales Invoice.
+ */
+export function confirmInvoiceCashCollected(
+  state: AppState,
+  params: {
+    invoiceId: string;
+    user: User;
+    collectedAt?: string;
+  },
+): { nextState: AppState; invoice: SalesInvoice } {
+  if (params.user.role !== 'ADMIN') {
+    throw new Error('فقط مدیر کل مجاز به تایید وصول نقدینگی فاکتورها است.');
+  }
+  const invoice = state.salesInvoices.find((inv) => inv.id === params.invoiceId);
+  if (!invoice) {
+    throw new Error('فاکتور مورد نظر یافت نشد.');
+  }
+  if (invoice.cashCollected) {
+    return { nextState: state, invoice };
+  }
+  const updatedInvoice: SalesInvoice = {
+    ...invoice,
+    cashCollected: true,
+    cashCollectedAt: params.collectedAt ?? new Date().toISOString(),
+    cashCollectedByName: params.user.fullName,
+  };
+  return {
+    nextState: {
+      ...state,
+      salesInvoices: state.salesInvoices.map((inv) =>
+        inv.id === invoice.id ? updatedInvoice : inv,
+      ),
+    },
+    invoice: updatedInvoice,
+  };
 }
 
 export function updateSaleItemPrice(
@@ -835,7 +1119,6 @@ export function updateSaleItemPrice(
             ),
           },
     ),
-    // Also sync originalSalePrice snapshot on any returns referencing this invoice item
     customerReturns: state.customerReturns.map((ret) =>
       ret.originalInvoiceId !== params.invoiceId
         ? ret
@@ -851,9 +1134,6 @@ export function updateSaleItemPrice(
   };
 }
 
-/**
- * Pending (unconfirmed) return quantity already requested for an invoice line item.
- */
 export function getPendingReturnQtyForInvoiceItem(
   invoiceId: string,
   invoiceItemId: string,
@@ -891,11 +1171,6 @@ export interface CustomerReturnCreateItemInput {
   quantity: number;
 }
 
-/**
- * Stock-In Case C ("عودت از خریدار"):
- * Creates a PENDING Customer Return document routed to the Receiving Warehouse's Cartable.
- * Does NOT modify physical stock, invoice returnedQty, or P&L until confirmed in Cartable.
- */
 export function createCustomerReturn(
   state: AppState,
   params: {
@@ -950,7 +1225,6 @@ export function createCustomerReturn(
       );
     }
 
-    // Auto-populated strictly from original invoice line item
     return {
       id: `ret-item-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
       originalInvoiceItemId: invItem.id,
@@ -971,6 +1245,7 @@ export function createCustomerReturn(
     receivingWarehouseId: params.receivingWarehouseId,
     originalInvoiceId: invoice.id,
     originalInvoiceNumber: invoice.documentNumber,
+    customerId: invoice.customerId,
     customerName: invoice.customerName,
     reason: savedReason,
     items: returnItems,
@@ -989,13 +1264,6 @@ export function createCustomerReturn(
   return { nextState, returnDoc };
 }
 
-/**
- * Cartable confirmation for Customer Return item:
- * 1. Restores returned qty into exact (receivingWarehouseId, productName, expiryDate) batch with original purchasePrice.
- * 2. Appends structured return note to that batch's returnHistory.
- * 3. Increments returnedQty on original SalesInvoiceItem so it cannot be returned twice.
- * 4. Marks returnDoc COMPLETED once all items are confirmed.
- */
 export function confirmReturnItem(
   state: AppState,
   params: {
@@ -1036,7 +1304,6 @@ export function confirmReturnItem(
     confirmedByName: params.user.fullName,
   };
 
-  // 1 & 2. Restore exact batch row & record structured returnHistory note
   const nextBatches = [...state.batches];
   const batchIdx = nextBatches.findIndex(
     (b) =>
@@ -1071,7 +1338,6 @@ export function confirmReturnItem(
     });
   }
 
-  // 3. Increment returnedQty on the original SalesInvoiceItem
   const nextInvoices = state.salesInvoices.map((inv) =>
     inv.id !== returnDoc.originalInvoiceId
       ? inv
@@ -1085,7 +1351,6 @@ export function confirmReturnItem(
         },
   );
 
-  // 4. Mark item confirmed & update returnDoc status
   const confirmedItem: CustomerReturnItem = {
     ...targetItem,
     confirmed: true,
@@ -1122,20 +1387,21 @@ export interface ProfitLossRow {
   documentNumber: string;
   returnDocumentNumber?: string;
   returnReason?: string;
-  date: string; // deliveredAt for SALE, confirmedAt for RETURN
+  date: string; // YYYY-MM-DD
   warehouseId: string;
   warehouseName: string;
   customerName: string;
   productName: string;
   unit: string;
   expiryDate: string;
-  quantity: number; // Positive for SALE, negative for RETURN display clarity or magnitude with rowType
-  netUnpricedQty?: number; // For SALE items with salePrice === null after returns
+  quantity: number; // Paid qty (negative for RETURN)
+  bonusQty: number; // Bonus qty (0 for RETURN)
+  netUnpricedQty?: number;
   unitPurchasePrice: number;
   salePrice: number | null;
-  totalCost: number; // Negative for priced RETURN reversals
-  totalRevenue: number | null; // Negative for priced RETURN reversals
-  netProfit: number | null; // Negative for priced RETURN reversals
+  totalCost: number; // Includes (paidQty + bonusQty) * purchasePrice for SALE
+  totalRevenue: number | null; // Strictly paidQty * salePrice (bonus priced at 0)
+  netProfit: number | null;
   isPendingPrice: boolean;
 }
 
@@ -1151,10 +1417,9 @@ export interface ProfitLossSummary {
 }
 
 /**
- * Calculates P&L from delivered Sales Invoices AND automatically deducts confirmed
- * Customer Returns (by return confirmation date within startDate..endDate).
- * Null-priced branch sales are never counted as losses; returns against null-priced sales
- * reduce net unpriced quantity without creating fake loss.
+ * Calculates P&L from delivered Sales Invoices AND automatically deducts confirmed Customer Returns.
+ * For bonus items: Revenue = paidQty * salePrice (bonus price = 0);
+ * Cost = (paidQty + bonusQty) * unitPurchasePrice.
  */
 export function calculateProfitLoss(
   state: AppState,
@@ -1171,7 +1436,6 @@ export function calculateProfitLoss(
   let pendingPriceCount = 0;
   let pendingCostTotal = 0;
 
-  // Map invoice items for live salePrice lookup during return processing
   const invoiceItemMap = new Map<string, SalesInvoiceItem>();
   for (const inv of state.salesInvoices) {
     for (const item of inv.items) {
@@ -1179,25 +1443,27 @@ export function calculateProfitLoss(
     }
   }
 
-  // 1. Delivered Sales Rows
   for (const inv of state.salesInvoices) {
     for (const item of inv.items) {
       if (!item.delivered) continue;
-      const deliveredDate = item.deliveredAt || inv.date;
+      const deliveredDate =
+        item.actualDeliveryDate ||
+        (item.deliveredAt ? item.deliveredAt.slice(0, 10) : inv.date);
       if (startDate && deliveredDate < startDate) continue;
       if (endDate && deliveredDate > endDate) continue;
 
       const isPendingPrice = item.salePrice === null;
       const confirmedReturnedQty = item.returnedQty ?? 0;
+      const bonusQty = item.bonusQty ?? 0;
       const netUnpricedQty = Math.max(0, item.quantity - confirmedReturnedQty);
-      const itemCost = item.unitPurchasePrice * item.quantity;
+      const itemCost = item.unitPurchasePrice * (item.quantity + bonusQty);
       const itemRevenue = isPendingPrice ? null : item.salePrice! * item.quantity;
       const itemProfit = itemRevenue !== null ? itemRevenue - itemCost : null;
 
       if (isPendingPrice) {
         if (netUnpricedQty > 0) {
           pendingPriceCount += 1;
-          pendingCostTotal += item.unitPurchasePrice * netUnpricedQty;
+          pendingCostTotal += item.unitPurchasePrice * (netUnpricedQty + bonusQty);
         }
       } else {
         pricedCount += 1;
@@ -1219,6 +1485,7 @@ export function calculateProfitLoss(
         unit: item.unit,
         expiryDate: item.expiryDate,
         quantity: item.quantity,
+        bonusQty,
         netUnpricedQty: isPendingPrice ? netUnpricedQty : undefined,
         unitPurchasePrice: item.unitPurchasePrice,
         salePrice: item.salePrice,
@@ -1230,7 +1497,6 @@ export function calculateProfitLoss(
     }
   }
 
-  // 2. Confirmed Customer Return Reversal Rows
   for (const ret of state.customerReturns) {
     for (const rItem of ret.items) {
       if (!rItem.confirmed) continue;
@@ -1253,7 +1519,6 @@ export function calculateProfitLoss(
       const reversedProfit =
         returnedRevenue !== null ? -(returnedRevenue - returnedCost) : null;
 
-      // Only deduct from totals when sale was priced; never subtract fake loss on null-priced branch sales
       if (!isUnpriced && returnedRevenue !== null) {
         totalRevenue -= returnedRevenue;
         totalCost -= returnedCost;
@@ -1275,6 +1540,7 @@ export function calculateProfitLoss(
         unit: rItem.unit,
         expiryDate: rItem.expiryDate,
         quantity: -rItem.quantity,
+        bonusQty: 0,
         unitPurchasePrice: rItem.unitPurchasePrice,
         salePrice: effectiveSalePrice,
         totalCost: isUnpriced ? 0 : -returnedCost,
@@ -1285,7 +1551,6 @@ export function calculateProfitLoss(
     }
   }
 
-  // Sort: Pending-price sales first, then newest date descending
   rows.sort((a, b) => {
     const aNeedsPrice = a.rowType === 'SALE' && a.isPendingPrice;
     const bNeedsPrice = b.rowType === 'SALE' && b.isPendingPrice;
@@ -1308,16 +1573,25 @@ export function calculateProfitLoss(
 export interface CustomerOrderCreateItemInput {
   productName: string;
   requestedQty: number;
+  bonusQty: number;
+  unitSalePrice: number;
 }
 
 /**
- * Creates a blind CustomerOrder submitted by a MARKETER or ADMIN.
- * Routed directly into Admin's Central Warehouse Cartable (status: PENDING_REVIEW).
+ * Upgraded blind CustomerOrder submitted by MARKETER or ADMIN:
+ * Carries customer directory details, payment term (days), requested delivery date & time window,
+ * paid quantity, bonus quantity (price 0), and marketer-entered unit sale price.
  */
 export function createCustomerOrder(
   state: AppState,
   params: {
+    customerId?: string;
     customerName: string;
+    customerPhone: string;
+    customerAddress: string;
+    paymentTermDays: number;
+    requestedDeliveryDate: string;
+    deliveryTimeWindow: string;
     date?: string;
     items: CustomerOrderCreateItemInput[];
     user: User;
@@ -1327,11 +1601,22 @@ export function createCustomerOrder(
     throw new Error('شما مجاز به ثبت سفارش نیستید.');
   }
   const customerName = params.customerName.trim();
+  const customerPhone = params.customerPhone.trim();
+  const customerAddress = params.customerAddress.trim();
   if (!customerName) {
-    throw new Error('نام خریدار / کلینیک / پزشک الزامی است.');
+    throw new Error('انتخاب یا ثبت خریدار الزامی است.');
+  }
+  if (!Number.isInteger(params.paymentTermDays) || params.paymentTermDays < 0) {
+    throw new Error('مهلت پرداخت (به روز) باید عدد صحیح غیرمنفی باشد.');
+  }
+  if (!params.requestedDeliveryDate.trim()) {
+    throw new Error('تاریخ تحویل محصول الزامی است.');
+  }
+  if (!params.deliveryTimeWindow.trim()) {
+    throw new Error('بازه زمانی تحویل الزامی است.');
   }
   if (params.items.length === 0) {
-    throw new Error('حداقل یک محصول با تعداد معتبر برای سفارش انتخاب کنید.');
+    throw new Error('حداقل یک محصول با تعداد و قیمت معتبر برای سفارش انتخاب کنید.');
   }
 
   const orderItems: CustomerOrderItem[] = params.items.map((entry, idx) => {
@@ -1342,10 +1627,18 @@ export function createCustomerOrder(
     if (!Number.isInteger(entry.requestedQty) || entry.requestedQty <= 0) {
       throw new Error(`تعداد درخواستی برای ${trimmedProduct} باید عدد صحیح مثبت باشد.`);
     }
+    if (!Number.isInteger(entry.bonusQty) || entry.bonusQty < 0) {
+      throw new Error(`تعداد اشانتیون برای ${trimmedProduct} باید عدد صحیح غیرمنفی باشد.`);
+    }
+    if (!Number.isFinite(entry.unitSalePrice) || entry.unitSalePrice <= 0) {
+      throw new Error(`قیمت فروش واحد (تومان) برای ${trimmedProduct} باید بزرگ‌تر از صفر باشد.`);
+    }
     return {
       id: `ord-item-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
       productName: trimmedProduct,
       requestedQty: entry.requestedQty,
+      bonusQty: entry.bonusQty,
+      unitSalePrice: entry.unitSalePrice,
       status: 'PENDING',
     };
   });
@@ -1354,7 +1647,13 @@ export function createCustomerOrder(
     id: `ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     orderNumber: `ORD-1405-${state.orderSeq}`,
     date: params.date ?? getTodayIsoDate(),
+    customerId: params.customerId,
     customerName,
+    customerPhone,
+    customerAddress,
+    paymentTermDays: params.paymentTermDays,
+    requestedDeliveryDate: params.requestedDeliveryDate.trim(),
+    deliveryTimeWindow: params.deliveryTimeWindow.trim(),
     items: orderItems,
     status: 'PENDING_REVIEW',
     createdByUserId: params.user.id,
@@ -1376,23 +1675,24 @@ export type OrderItemReviewDecision =
   | {
       orderItemId: string;
       decision: 'REJECT';
+      rejectionReason: string;
     }
   | {
       orderItemId: string;
       decision: 'APPROVE';
       warehouseId: string;
       batchId: string;
-      approvedQty: number;
-      unitSalePrice: number;
+      approvedQty?: number;
+      approvedBonusQty?: number;
     };
 
 /**
- * Admin reviews a PENDING_REVIEW marketer order inside Central Cartable:
- * - Every item must be explicitly marked APPROVE or REJECT.
- * - Approved items are grouped by selected warehouseId and generate one PENDING_DELIVERY
- *   SalesInvoice per target warehouse, routed to that warehouse's Cartable.
- * - Physical stock is NOT deducted here (only reserved via pending outgoing stock) until
- *   the target warehouse confirms delivery ("تایید تحویل به مشتری").
+ * Admin reviews a PENDING_REVIEW Marketer Order in Central Cartable:
+ * - Uses Marketer's pre-entered Sale Price (Admin only picks Warehouse + Batch).
+ * - Validates (approvedQty + approvedBonusQty) <= selected batch available qty.
+ * - Requires non-empty rejectionReason for every REJECTED item.
+ * - Approved items -> grouped by warehouseId -> Sales Invoice(s) routed to target warehouse Cartable.
+ * - Rejected items -> automatically routed back to Marketer's Cartable ("کارتابل بازاریاب").
  */
 export function reviewCustomerOrder(
   state: AppState,
@@ -1425,8 +1725,6 @@ export function reviewCustomerOrder(
   }
 
   const reviewDate = params.reviewDate ?? getTodayIsoDate();
-
-  // Validate all approved items and cumulative batch reservations
   const reservedByBatch = new Map<string, number>();
   const approvedByWarehouse = new Map<
     string,
@@ -1434,13 +1732,22 @@ export function reviewCustomerOrder(
       orderItem: CustomerOrderItem;
       batch: ProductBatch;
       approvedQty: number;
+      approvedBonusQty: number;
       unitSalePrice: number;
     }>
   >();
+  const rejectedReasonMap = new Map<string, string>();
 
   for (const item of order.items) {
     const dec = decisionMap.get(item.id)!;
-    if (dec.decision === 'REJECT') continue;
+    if (dec.decision === 'REJECT') {
+      const reason = (dec.rejectionReason ?? '').trim();
+      if (!reason) {
+        throw new Error(`لطفاً «دلیل رد درخواست» را برای «${item.productName}» وارد کنید.`);
+      }
+      rejectedReasonMap.set(item.id, reason);
+      continue;
+    }
 
     const batch = state.batches.find(
       (b) => b.id === dec.batchId && b.warehouseId === dec.warehouseId,
@@ -1451,28 +1758,33 @@ export function reviewCustomerOrder(
     if (batch.productName.toLowerCase() !== item.productName.toLowerCase()) {
       throw new Error(`بچ انتخاب‌شده با نام محصول ${item.productName} مطابقت ندارد.`);
     }
-    if (!Number.isInteger(dec.approvedQty) || dec.approvedQty <= 0) {
+
+    const approvedQty = dec.approvedQty ?? item.requestedQty;
+    const approvedBonusQty = dec.approvedBonusQty ?? item.bonusQty;
+    if (!Number.isInteger(approvedQty) || approvedQty <= 0) {
       throw new Error(`تعداد تاییدشده برای ${item.productName} باید عدد صحیح بزرگ‌تر از صفر باشد.`);
     }
-    if (!Number.isFinite(dec.unitSalePrice) || dec.unitSalePrice <= 0) {
-      throw new Error(`لطفاً قیمت فروش واحد معتبر (تومان) برای ${item.productName} وارد کنید.`);
+    if (!Number.isInteger(approvedBonusQty) || approvedBonusQty < 0) {
+      throw new Error(`تعداد اشانتیون تاییدشده برای ${item.productName} نامعتبر است.`);
     }
 
     const available = getAvailableQty(batch, state.transferVouchers, state.salesInvoices);
     const alreadyAllocated = reservedByBatch.get(batch.id) ?? 0;
-    if (alreadyAllocated + dec.approvedQty > available) {
+    const needed = approvedQty + approvedBonusQty;
+    if (alreadyAllocated + needed > available) {
       throw new Error(
-        `موجودی قابل خروج ${batch.productName} (${available}) کمتر از تعداد تاییدشده (${alreadyAllocated + dec.approvedQty}) است.`,
+        `موجودی قابل خروج ${batch.productName} (${available}) کمتر از مجموع فروش و اشانتیون (${alreadyAllocated + needed}) است.`,
       );
     }
-    reservedByBatch.set(batch.id, alreadyAllocated + dec.approvedQty);
+    reservedByBatch.set(batch.id, alreadyAllocated + needed);
 
     const bucket = approvedByWarehouse.get(dec.warehouseId) ?? [];
     bucket.push({
       orderItem: item,
       batch,
-      approvedQty: dec.approvedQty,
-      unitSalePrice: dec.unitSalePrice,
+      approvedQty,
+      approvedBonusQty,
+      unitSalePrice: item.unitSalePrice,
     });
     approvedByWarehouse.set(dec.warehouseId, bucket);
   }
@@ -1485,7 +1797,12 @@ export function reviewCustomerOrder(
       reviewedAt: reviewDate,
       reviewedByName: params.user.fullName,
       generatedInvoiceIds: [],
-      items: order.items.map((it) => ({ ...it, status: 'REJECTED' })),
+      items: order.items.map((it) => ({
+        ...it,
+        status: 'REJECTED',
+        rejectionReason: rejectedReasonMap.get(it.id),
+        marketerResolved: false,
+      })),
     };
 
     const nextState: AppState = {
@@ -1509,6 +1826,7 @@ export function reviewCustomerOrder(
       batchId: string;
       expiryDate: string;
       approvedQty: number;
+      approvedBonusQty: number;
       unitSalePrice: number;
     }
   >();
@@ -1526,6 +1844,7 @@ export function reviewCustomerOrder(
         batchId: entry.batch.id,
         expiryDate: entry.batch.expiryDate,
         approvedQty: entry.approvedQty,
+        approvedBonusQty: entry.approvedBonusQty,
         unitSalePrice: entry.unitSalePrice,
       });
 
@@ -1536,6 +1855,7 @@ export function reviewCustomerOrder(
         unit: entry.batch.unit,
         expiryDate: entry.batch.expiryDate,
         quantity: entry.approvedQty,
+        bonusQty: entry.approvedBonusQty,
         returnedQty: 0,
         unitPurchasePrice: entry.batch.purchasePrice,
         salePrice: entry.unitSalePrice,
@@ -1548,7 +1868,14 @@ export function reviewCustomerOrder(
       documentNumber,
       date: reviewDate,
       sourceWarehouseId: warehouseId,
+      customerId: order.customerId,
       customerName: order.customerName,
+      customerPhone: order.customerPhone,
+      customerAddress: order.customerAddress,
+      paymentTermDays: order.paymentTermDays,
+      requestedDeliveryDate: order.requestedDeliveryDate,
+      deliveryTimeWindow: order.deliveryTimeWindow,
+      cashCollected: false,
       items: invoiceItems,
       status: 'PENDING_DELIVERY',
       note: `صادرشده از سفارش ${order.orderNumber} (${order.createdByName})`,
@@ -1561,16 +1888,22 @@ export function reviewCustomerOrder(
     generatedInvoices.push(invoice);
   }
 
+  const hasRejections = rejectedReasonMap.size > 0;
   const processedOrder: CustomerOrder = {
     ...order,
-    status: 'PROCESSED',
+    status: hasRejections ? 'PARTIALLY_REJECTED' : 'PROCESSED',
     reviewedAt: reviewDate,
     reviewedByName: params.user.fullName,
     generatedInvoiceIds: generatedInvoices.map((inv) => inv.id),
     items: order.items.map((it) => {
       const fulfilled = itemInvoiceLookup.get(it.id);
       if (!fulfilled) {
-        return { ...it, status: 'REJECTED' };
+        return {
+          ...it,
+          status: 'REJECTED',
+          rejectionReason: rejectedReasonMap.get(it.id),
+          marketerResolved: false,
+        };
       }
       return {
         ...it,
@@ -1579,6 +1912,7 @@ export function reviewCustomerOrder(
         fulfilledBatchId: fulfilled.batchId,
         fulfilledExpiryDate: fulfilled.expiryDate,
         approvedQty: fulfilled.approvedQty,
+        approvedBonusQty: fulfilled.approvedBonusQty,
         unitSalePrice: fulfilled.unitSalePrice,
         generatedInvoiceId: fulfilled.invoiceId,
         generatedInvoiceNumber: fulfilled.invoiceNumber,
@@ -1599,25 +1933,568 @@ export function reviewCustomerOrder(
 }
 
 /**
- * Unread badge count for a warehouse's Cartable:
- * Pending incoming transfers + pending outgoing customer deliveries + pending incoming customer returns
- * (+ pending marketer orders when warehouseId is Central Warehouse).
+ * Marketer Cartable: returns rejected orders/items awaiting Marketer action (edit/resubmit or delete).
  */
-export function getCartableBadgeCount(state: AppState, warehouseId: string): number {
-  const pendingTransfers = state.transferVouchers.filter(
+export function getPendingRejectedOrdersForUser(
+  state: AppState,
+  user: User,
+): CustomerOrder[] {
+  if (!canUserAccessMarketerCartable(user)) return [];
+  return state.customerOrders.filter((ord) => {
+    if (ord.status !== 'REJECTED' && ord.status !== 'PARTIALLY_REJECTED') return false;
+    if (user.role !== 'ADMIN' && ord.createdByUserId !== user.id) return false;
+    return ord.items.some((it) => it.status === 'REJECTED' && !it.marketerResolved);
+  });
+}
+
+export function getMarketerCartableBadgeCount(state: AppState, user: User): number {
+  return getPendingRejectedOrdersForUser(state, user).length;
+}
+
+/**
+ * Marketer deletes a rejected order (or dismisses its rejected items if partially approved).
+ */
+export function deleteRejectedOrder(
+  state: AppState,
+  params: { orderId: string; user: User },
+): AppState {
+  const order = state.customerOrders.find((o) => o.id === params.orderId);
+  if (!order) {
+    throw new Error('سفارش مورد نظر یافت نشد.');
+  }
+  if (params.user.role !== 'ADMIN' && order.createdByUserId !== params.user.id) {
+    throw new Error('شما مجاز به حذف این سفارش نیستید.');
+  }
+  if (order.status === 'REJECTED') {
+    return {
+      ...state,
+      customerOrders: state.customerOrders.filter((o) => o.id !== order.id),
+    };
+  }
+  if (order.status === 'PARTIALLY_REJECTED') {
+    return {
+      ...state,
+      customerOrders: state.customerOrders.map((o) =>
+        o.id !== order.id
+          ? o
+          : {
+              ...o,
+              status: 'PROCESSED',
+              items: o.items.map((it) =>
+                it.status === 'REJECTED' ? { ...it, marketerResolved: true } : it,
+              ),
+            },
+      ),
+    };
+  }
+  throw new Error('فقط سفارش‌های ردشده قابل حذف از کارتابل بازاریاب هستند.');
+}
+
+export interface ResubmitOrderItemEdit {
+  itemId: string;
+  requestedQty: number;
+  bonusQty: number;
+  unitSalePrice: number;
+}
+
+/**
+ * Marketer edits rejected items & delivery/payment terms and resubmits back to Admin's Cartable.
+ */
+export function resubmitRejectedOrder(
+  state: AppState,
+  params: {
+    orderId: string;
+    paymentTermDays: number;
+    requestedDeliveryDate: string;
+    deliveryTimeWindow: string;
+    items: ResubmitOrderItemEdit[];
+    user: User;
+  },
+): { nextState: AppState; order: CustomerOrder } {
+  const order = state.customerOrders.find((o) => o.id === params.orderId);
+  if (!order) {
+    throw new Error('سفارش مورد نظر یافت نشد.');
+  }
+  if (params.user.role !== 'ADMIN' && order.createdByUserId !== params.user.id) {
+    throw new Error('شما مجاز به اصلاح و ارسال مجدد این سفارش نیستید.');
+  }
+  if (order.status !== 'REJECTED' && order.status !== 'PARTIALLY_REJECTED') {
+    throw new Error('این سفارش در وضعیت ردشده قرار ندارد.');
+  }
+  if (!Number.isInteger(params.paymentTermDays) || params.paymentTermDays < 0) {
+    throw new Error('مهلت پرداخت (به روز) باید عدد صحیح غیرمنفی باشد.');
+  }
+  if (!params.requestedDeliveryDate.trim() || !params.deliveryTimeWindow.trim()) {
+    throw new Error('تاریخ و بازه زمانی تحویل الزامی است.');
+  }
+  if (params.items.length === 0) {
+    throw new Error('حداقل یک قلم کالا برای ارسال مجدد الزامی است.');
+  }
+
+  const editMap = new Map(params.items.map((e) => [e.itemId, e]));
+  const rejectedItems = order.items.filter(
+    (it) => it.status === 'REJECTED' && !it.marketerResolved,
+  );
+  const editedItems: CustomerOrderItem[] = [];
+
+  for (const oldItem of rejectedItems) {
+    const edit = editMap.get(oldItem.id);
+    if (!edit) continue;
+    if (!Number.isInteger(edit.requestedQty) || edit.requestedQty <= 0) {
+      throw new Error(`تعداد اصلاح‌شده برای ${oldItem.productName} باید عدد صحیح مثبت باشد.`);
+    }
+    if (!Number.isInteger(edit.bonusQty) || edit.bonusQty < 0) {
+      throw new Error(`تعداد اشانتیون اصلاح‌شده برای ${oldItem.productName} نامعتبر است.`);
+    }
+    if (!Number.isFinite(edit.unitSalePrice) || edit.unitSalePrice <= 0) {
+      throw new Error(`قیمت فروش اصلاح‌شده برای ${oldItem.productName} باید بزرگ‌تر از صفر باشد.`);
+    }
+    editedItems.push({
+      id: `ord-item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      productName: oldItem.productName,
+      requestedQty: edit.requestedQty,
+      bonusQty: edit.bonusQty,
+      unitSalePrice: edit.unitSalePrice,
+      status: 'PENDING',
+    });
+  }
+
+  if (editedItems.length === 0) {
+    throw new Error('هیچ قلم ردشده‌ای برای اصلاح یافت نشد.');
+  }
+
+  // Full rejection -> reset same order back to PENDING_REVIEW
+  if (order.status === 'REJECTED') {
+    const resubmitted: CustomerOrder = {
+      ...order,
+      date: getTodayIsoDate(),
+      paymentTermDays: params.paymentTermDays,
+      requestedDeliveryDate: params.requestedDeliveryDate.trim(),
+      deliveryTimeWindow: params.deliveryTimeWindow.trim(),
+      items: editedItems,
+      status: 'PENDING_REVIEW',
+      reviewedAt: undefined,
+      reviewedByName: undefined,
+    };
+    return {
+      nextState: {
+        ...state,
+        customerOrders: state.customerOrders.map((o) =>
+          o.id === order.id ? resubmitted : o,
+        ),
+      },
+      order: resubmitted,
+    };
+  }
+
+  // Partial rejection -> preserve original approved items & invoices, spawn new PENDING_REVIEW order for edited rejected items
+  const newOrder: CustomerOrder = {
+    id: `ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    orderNumber: `ORD-1405-${state.orderSeq}`,
+    date: getTodayIsoDate(),
+    customerId: order.customerId,
+    customerName: order.customerName,
+    customerPhone: order.customerPhone,
+    customerAddress: order.customerAddress,
+    paymentTermDays: params.paymentTermDays,
+    requestedDeliveryDate: params.requestedDeliveryDate.trim(),
+    deliveryTimeWindow: params.deliveryTimeWindow.trim(),
+    items: editedItems,
+    status: 'PENDING_REVIEW',
+    createdByUserId: order.createdByUserId,
+    createdByName: order.createdByName,
+    createdByRole: order.createdByRole,
+    createdAt: new Date().toISOString(),
+  };
+
+  const resolvedOriginal: CustomerOrder = {
+    ...order,
+    status: 'PROCESSED',
+    items: order.items.map((it) =>
+      it.status === 'REJECTED' ? { ...it, marketerResolved: true } : it,
+    ),
+  };
+
+  return {
+    nextState: {
+      ...state,
+      orderSeq: state.orderSeq + 1,
+      customerOrders: [
+        newOrder,
+        ...state.customerOrders.map((o) => (o.id === order.id ? resolvedOriginal : o)),
+      ],
+    },
+    order: newOrder,
+  };
+}
+
+/**
+ * Checks & Documents Module ("کارتابل چک و اسناد")
+ */
+export function createCheckDoc(
+  state: AppState,
+  params: {
+    type: CheckDocType;
+    description: string;
+    documentNumber?: string;
+    docDate?: string;
+    amount?: number | null;
+    destinationWarehouseId: string;
+    sentDate: string;
+    user: User;
+  },
+): { nextState: AppState; doc: CheckDocRecord } {
+  const description = params.description.trim();
+  if (!description) {
+    throw new Error('شرح سند یا چک الزامی است.');
+  }
+  const destWh = state.warehouses.find((w) => w.id === params.destinationWarehouseId);
+  if (!destWh) {
+    throw new Error('محل ارسال معتبر نیست.');
+  }
+  const sentDate = params.sentDate.trim();
+  if (!sentDate) {
+    throw new Error('تاریخ ارسال الزامی است.');
+  }
+  let normalizedAmount: number | null = null;
+  if (params.amount !== undefined && params.amount !== null) {
+    if (!Number.isFinite(params.amount) || params.amount < 0) {
+      throw new Error('مبلغ سند نامعتبر است.');
+    }
+    normalizedAmount = params.amount;
+  }
+
+  const doc: CheckDocRecord = {
+    id: `chk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    type: params.type,
+    description,
+    documentNumber: params.documentNumber?.trim() || undefined,
+    docDate: params.docDate?.trim() || undefined,
+    amount: normalizedAmount,
+    destinationWarehouseId: params.destinationWarehouseId,
+    sentDate,
+    senderUserId: params.user.id,
+    senderName: params.user.fullName,
+    senderRole: params.user.role,
+    status: 'PENDING',
+    createdAt: new Date().toISOString(),
+  };
+
+  return {
+    nextState: {
+      ...state,
+      checksDocs: [doc, ...state.checksDocs],
+    },
+    doc,
+  };
+}
+
+export function confirmCheckDocReceipt(
+  state: AppState,
+  params: { docId: string; user: User; receivedAt?: string },
+): { nextState: AppState; doc: CheckDocRecord } {
+  if (params.user.role !== 'ADMIN') {
+    throw new Error('فقط مدیر کل مجاز به تایید وصول چک و اسناد است.');
+  }
+  const doc = state.checksDocs.find((d) => d.id === params.docId);
+  if (!doc) {
+    throw new Error('سند یا چک مورد نظر یافت نشد.');
+  }
+  if (doc.status === 'RECEIVED') {
+    return { nextState: state, doc };
+  }
+
+  const updated: CheckDocRecord = {
+    ...doc,
+    status: 'RECEIVED',
+    receivedAt: params.receivedAt ?? getTodayIsoDate(),
+    receivedByName: params.user.fullName,
+  };
+
+  return {
+    nextState: {
+      ...state,
+      checksDocs: state.checksDocs.map((d) => (d.id === doc.id ? updated : d)),
+    },
+    doc: updated,
+  };
+}
+
+export type CustomerAccountStatus = 'DEBTOR' | 'SETTLED' | 'CREDITOR';
+
+export interface CustomerReportRow {
+  customerId: string;
+  name: string;
+  phone: string;
+  address: string;
+  issuedInvoicesCount: number;
+  deliveredInvoicesCount: number;
+  returnedDocsCount: number;
+  returnedUnitsCount: number;
+  totalBilled: number;
+  totalPaid: number;
+  totalReturnCredit: number;
+  /** > 0 = بدهکار (Customer owes us), 0 = تسویه, < 0 = بستانکار (We owe customer credit) */
+  netDebtBalance: number;
+  accountStatus: CustomerAccountStatus;
+  totalNetProfit: number;
+  invoices: SalesInvoice[];
+  returns: CustomerReturnDocument[];
+}
+
+export function buildCustomerReports(
+  state: AppState,
+  filters?: {
+    warehouseId?: string;
+    startDate?: string;
+    endDate?: string;
+  },
+): CustomerReportRow[] {
+  const whFilter = filters?.warehouseId || '';
+  const start = filters?.startDate || '';
+  const end = filters?.endDate || '';
+
+  // Seed map from persisted Customer Directory so every registered customer appears even with 0 invoices
+  const map = new Map<
+    string,
+    {
+      customerId: string;
+      name: string;
+      phone: string;
+      address: string;
+      invoices: SalesInvoice[];
+      returns: CustomerReturnDocument[];
+    }
+  >();
+
+  for (const cust of state.customers) {
+    map.set(cust.id, {
+      customerId: cust.id,
+      name: cust.name,
+      phone: cust.phone,
+      address: cust.address,
+      invoices: [],
+      returns: [],
+    });
+  }
+
+  const findOrCreateBucket = (
+    customerId: string | undefined,
+    customerName: string,
+    phone?: string,
+    address?: string,
+  ) => {
+    if (customerId && map.has(customerId)) {
+      return map.get(customerId)!;
+    }
+    const byName = Array.from(map.values()).find(
+      (entry) => entry.name.toLowerCase() === customerName.trim().toLowerCase(),
+    );
+    if (byName) return byName;
+
+    const syntheticId = customerId || `adhoc-${customerName.trim().toLowerCase()}`;
+    const created = {
+      customerId: syntheticId,
+      name: customerName.trim(),
+      phone: phone?.trim() || '—',
+      address: address?.trim() || '—',
+      invoices: [],
+      returns: [],
+    };
+    map.set(syntheticId, created);
+    return created;
+  };
+
+  for (const inv of state.salesInvoices) {
+    if (whFilter && inv.sourceWarehouseId !== whFilter) continue;
+    const refDate = inv.actualDeliveryDate || inv.date;
+    if (start && refDate < start) continue;
+    if (end && refDate > end) continue;
+    const bucket = findOrCreateBucket(
+      inv.customerId,
+      inv.customerName,
+      inv.customerPhone,
+      inv.customerAddress,
+    );
+    bucket.invoices.push(inv);
+  }
+
+  for (const ret of state.customerReturns) {
+    if (whFilter && ret.receivingWarehouseId !== whFilter) continue;
+    if (start && ret.date < start) continue;
+    if (end && ret.date > end) continue;
+    const bucket = findOrCreateBucket(ret.customerId, ret.customerName);
+    bucket.returns.push(ret);
+  }
+
+  const invoiceItemLookup = new Map<string, SalesInvoiceItem>();
+  for (const inv of state.salesInvoices) {
+    for (const item of inv.items) {
+      invoiceItemLookup.set(`${inv.id}__${item.id}`, item);
+    }
+  }
+
+  const results: CustomerReportRow[] = [];
+
+  for (const bucket of map.values()) {
+    const issuedInvoicesCount = bucket.invoices.length;
+    const deliveredInvoices = bucket.invoices.filter((i) => i.status === 'COMPLETED');
+    const deliveredInvoicesCount = deliveredInvoices.length;
+
+    let totalBilled = 0;
+    let totalPaid = 0;
+    let totalRevenue = 0;
+    let totalCost = 0;
+
+    for (const inv of deliveredInvoices) {
+      let invBilled = 0;
+      for (const item of inv.items) {
+        if (!item.delivered) continue;
+        const bonusQty = item.bonusQty ?? 0;
+        if (item.salePrice !== null) {
+          const lineRev = item.quantity * item.salePrice;
+          invBilled += lineRev;
+          totalRevenue += lineRev;
+          totalCost += (item.quantity + bonusQty) * item.unitPurchasePrice;
+        }
+      }
+      totalBilled += invBilled;
+      if (inv.cashCollected) {
+        totalPaid += invBilled;
+      }
+    }
+
+    let returnedDocsCount = 0;
+    let returnedUnitsCount = 0;
+    let totalReturnCredit = 0;
+
+    for (const ret of bucket.returns) {
+      const confirmedItems = ret.items.filter((it) => it.confirmed);
+      if (confirmedItems.length > 0) {
+        returnedDocsCount += 1;
+      }
+      for (const rItem of confirmedItems) {
+        returnedUnitsCount += rItem.quantity;
+        const liveItem = invoiceItemLookup.get(
+          `${ret.originalInvoiceId}__${rItem.originalInvoiceItemId}`,
+        );
+        const effPrice =
+          liveItem !== undefined ? liveItem.salePrice : rItem.originalSalePrice;
+        if (effPrice !== null) {
+          const credit = rItem.quantity * effPrice;
+          totalReturnCredit += credit;
+          totalRevenue -= credit;
+          totalCost -= rItem.quantity * rItem.unitPurchasePrice;
+        }
+      }
+    }
+
+    const netDebtBalance = totalBilled - totalPaid - totalReturnCredit;
+    const accountStatus: CustomerAccountStatus =
+      netDebtBalance > 0
+        ? 'DEBTOR'
+        : netDebtBalance < 0
+          ? 'CREDITOR'
+          : 'SETTLED';
+
+    results.push({
+      customerId: bucket.customerId,
+      name: bucket.name,
+      phone: bucket.phone,
+      address: bucket.address,
+      issuedInvoicesCount,
+      deliveredInvoicesCount,
+      returnedDocsCount,
+      returnedUnitsCount,
+      totalBilled,
+      totalPaid,
+      totalReturnCredit,
+      netDebtBalance,
+      accountStatus,
+      totalNetProfit: totalRevenue - totalCost,
+      invoices: [...bucket.invoices].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+      returns: [...bucket.returns].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    });
+  }
+
+  results.sort((a, b) => b.netDebtBalance - a.netDebtBalance || a.name.localeCompare(b.name, 'fa'));
+  return results;
+}
+
+export interface CartableSubTabCounts {
+  orders: number;
+  invoices: number;
+  transfers: number;
+  returns: number;
+  checks: number;
+  total: number;
+}
+
+/**
+ * Categorized Cartable unread/alert badge counts per sub-tab.
+ * - Central Warehouse (Admin):
+ *   1) orders: PENDING_REVIEW marketer orders
+ *   2) invoices: Central PENDING_DELIVERY + ALL unpaid (!cashCollected) invoices (deduplicated)
+ *   3) transfers: incoming PENDING transfers to Central
+ *   4) returns: incoming PENDING returns to Central
+ *   5) checks: ALL PENDING checks/documents awaiting Admin receipt confirmation
+ * - Branch Warehouse:
+ *   1) invoices: PENDING_DELIVERY invoices from this branch
+ *   2) transfers: incoming PENDING transfers to this branch
+ *   3) returns: incoming PENDING returns to this branch
+ *   4) checks: PENDING checks/documents addressed to this branch
+ */
+export function getCartableSubTabCounts(
+  state: AppState,
+  warehouseId: string,
+): CartableSubTabCounts {
+  const isCentral = state.warehouses.some((w) => w.id === warehouseId && w.isCentral);
+
+  const transfers = state.transferVouchers.filter(
     (v) => v.destinationWarehouseId === warehouseId && v.status === 'PENDING',
   ).length;
-  const pendingSales = state.salesInvoices.filter(
-    (inv) => inv.sourceWarehouseId === warehouseId && inv.status === 'PENDING_DELIVERY',
-  ).length;
-  const pendingReturns = state.customerReturns.filter(
+
+  const returns = state.customerReturns.filter(
     (ret) => ret.receivingWarehouseId === warehouseId && ret.status === 'PENDING',
   ).length;
-  const isCentral = state.warehouses.some((w) => w.id === warehouseId && w.isCentral);
-  const pendingOrders = isCentral
-    ? state.customerOrders.filter((o) => o.status === 'PENDING_REVIEW').length
-    : 0;
-  return pendingTransfers + pendingSales + pendingReturns + pendingOrders;
+
+  if (isCentral) {
+    const orders = state.customerOrders.filter((o) => o.status === 'PENDING_REVIEW').length;
+    const invoices = state.salesInvoices.filter(
+      (inv) =>
+        (inv.sourceWarehouseId === warehouseId && inv.status === 'PENDING_DELIVERY') ||
+        !inv.cashCollected,
+    ).length;
+    const checks = state.checksDocs.filter((d) => d.status === 'PENDING').length;
+    return {
+      orders,
+      invoices,
+      transfers,
+      returns,
+      checks,
+      total: orders + invoices + transfers + returns + checks,
+    };
+  }
+
+  const invoices = state.salesInvoices.filter(
+    (inv) => inv.sourceWarehouseId === warehouseId && inv.status === 'PENDING_DELIVERY',
+  ).length;
+  const checks = state.checksDocs.filter(
+    (d) => d.destinationWarehouseId === warehouseId && d.status === 'PENDING',
+  ).length;
+
+  return {
+    orders: 0,
+    invoices,
+    transfers,
+    returns,
+    checks,
+    total: invoices + transfers + returns + checks,
+  };
+}
+
+export function getCartableBadgeCount(state: AppState, warehouseId: string): number {
+  return getCartableSubTabCounts(state, warehouseId).total;
 }
 
 export function formatToman(amount: number): string {

@@ -7,7 +7,7 @@ export interface StorageAdapter {
   resetState(): AppState;
 }
 
-const STORAGE_KEY = 'mj_app_state_v4';
+const STORAGE_KEY = 'mj_app_state_v6';
 
 class LocalStorageAdapter implements StorageAdapter {
   loadState(): AppState {

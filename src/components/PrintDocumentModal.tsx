@@ -3,6 +3,7 @@ import { Printer, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   calculateProfitLoss,
+  formatExpiryDisplay,
   formatNumber,
   formatToman,
   getTodayIsoDate,
@@ -72,7 +73,7 @@ export const PrintDocumentModal: React.FC<PrintDocumentModalProps> = ({
             <button
               type="button"
               onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium text-white bg-[#0F3D3E] hover:bg-[#0A2B2C] rounded-lg"
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg"
             >
               <Printer className="w-3.5 h-3.5" aria-hidden="true" />
               <span>چاپ سند (A4)</span>
@@ -146,7 +147,7 @@ export const PrintDocumentModal: React.FC<PrintDocumentModalProps> = ({
           )}
 
           {document.type === 'SALE' && (
-            <div className="grid grid-cols-2 gap-4 text-xs bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg p-4">
+            <div className="grid grid-cols-2 gap-3.5 text-xs bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg p-4">
               <div>
                 <span className="text-[#64645F]">نام خریدار / کلینیک: </span>
                 <strong className="text-[#18181B]">{document.invoice.customerName}</strong>
@@ -157,6 +158,50 @@ export const PrintDocumentModal: React.FC<PrintDocumentModalProps> = ({
                   {whMap.get(document.invoice.sourceWarehouseId)}
                 </strong>
               </div>
+              {document.invoice.customerPhone && (
+                <div>
+                  <span className="text-[#64645F]">شماره تماس: </span>
+                  <strong dir="ltr" className="font-latin text-[#18181B]">
+                    {document.invoice.customerPhone}
+                  </strong>
+                </div>
+              )}
+              <div>
+                <span className="text-[#64645F]">مهلت پرداخت: </span>
+                <strong className="text-[#18181B] tabular-nums">
+                  {formatNumber(document.invoice.paymentTermDays ?? 0)} روز
+                </strong>
+              </div>
+              {document.invoice.customerAddress && (
+                <div className="col-span-2">
+                  <span className="text-[#64645F]">آدرس تحویل: </span>
+                  <strong className="text-[#18181B]">{document.invoice.customerAddress}</strong>
+                </div>
+              )}
+              {document.invoice.requestedDeliveryDate && (
+                <div>
+                  <span className="text-[#64645F]">تاریخ و بازه تحویل درخواستی: </span>
+                  <strong className="text-[#18181B]">
+                    <span dir="ltr" className="font-latin">
+                      {document.invoice.requestedDeliveryDate}
+                    </span>
+                    {document.invoice.deliveryTimeWindow
+                      ? ` (${document.invoice.deliveryTimeWindow})`
+                      : ''}
+                  </strong>
+                </div>
+              )}
+              {document.invoice.actualDeliveryDate && (
+                <div>
+                  <span className="text-[#64645F]">تاریخ و ساعت تحویل واقعی: </span>
+                  <strong dir="ltr" className="font-latin text-[#047857]">
+                    {document.invoice.actualDeliveryDate}
+                    {document.invoice.actualDeliveryTime
+                      ? ` · ${document.invoice.actualDeliveryTime}`
+                      : ''}
+                  </strong>
+                </div>
+              )}
               <div>
                 <span className="text-[#64645F]">ثبت‌کننده: </span>
                 <strong>{document.invoice.createdByName}</strong>
@@ -209,7 +254,7 @@ export const PrintDocumentModal: React.FC<PrintDocumentModalProps> = ({
             </div>
           )}
 
-          {/* Itemized Table */}
+          {/* Itemized Table: TRANSFER */}
           {document.type === 'TRANSFER' && (
             <table className="w-full text-right border-collapse border border-[#E6E4DD] text-xs">
               <thead>
@@ -231,7 +276,7 @@ export const PrintDocumentModal: React.FC<PrintDocumentModalProps> = ({
                       {item.productName}
                     </td>
                     <td className="py-2.5 px-3 border-l border-[#E6E4DD] text-center font-latin" dir="ltr">
-                      {item.expiryDate}
+                      {formatExpiryDisplay(item.expiryDate)}
                     </td>
                     <td className="py-2.5 px-3 border-l border-[#E6E4DD] text-center tabular-nums font-semibold">
                       {formatNumber(item.quantity)}
@@ -243,6 +288,7 @@ export const PrintDocumentModal: React.FC<PrintDocumentModalProps> = ({
             </table>
           )}
 
+          {/* Itemized Table: SALE (includes اشانتیون column, hides ALL prices from BRANCH_USER) */}
           {document.type === 'SALE' && (
             <>
               <table className="w-full text-right border-collapse border border-[#E6E4DD] text-xs">
@@ -252,6 +298,7 @@ export const PrintDocumentModal: React.FC<PrintDocumentModalProps> = ({
                     <th className="py-2.5 px-3 border-l border-[#E6E4DD]">نام کالا</th>
                     <th className="py-2.5 px-3 border-l border-[#E6E4DD] text-center">تاریخ انقضا</th>
                     <th className="py-2.5 px-3 border-l border-[#E6E4DD] text-center">تعداد</th>
+                    <th className="py-2.5 px-3 border-l border-[#E6E4DD] text-center">اشانتیون</th>
                     <th className="py-2.5 px-3 border-l border-[#E6E4DD] text-center">واحد</th>
                     {/* Strictly omit prices from DOM when printed by BRANCH_USER */}
                     {isAdmin && (
@@ -265,46 +312,58 @@ export const PrintDocumentModal: React.FC<PrintDocumentModalProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E6E4DD]">
-                  {document.invoice.items.map((item, idx) => (
-                    <tr key={item.id}>
-                      <td className="py-2.5 px-3 border-l border-[#E6E4DD] text-center tabular-nums">
-                        {idx + 1}
-                      </td>
-                      <td className="py-2.5 px-3 border-l border-[#E6E4DD] font-medium" dir="ltr">
-                        {item.productName}
-                      </td>
-                      <td className="py-2.5 px-3 border-l border-[#E6E4DD] text-center font-latin" dir="ltr">
-                        {item.expiryDate}
-                      </td>
-                      <td className="py-2.5 px-3 border-l border-[#E6E4DD] text-center tabular-nums font-semibold">
-                        {formatNumber(item.quantity)}
-                      </td>
-                      <td className="py-2.5 px-3 border-l border-[#E6E4DD] text-center">
-                        {item.unit}
-                      </td>
-                      {isAdmin && (
-                        <>
-                          <td className="py-2.5 px-3 border-l border-[#E6E4DD] text-center tabular-nums">
-                            {item.salePrice !== null
-                              ? formatToman(item.salePrice)
-                              : 'در انتظار ثبت قیمت'}
-                          </td>
-                          <td className="py-2.5 px-3 text-center tabular-nums font-semibold">
-                            {item.salePrice !== null
-                              ? formatToman(item.salePrice * item.quantity)
-                              : '—'}
-                          </td>
-                        </>
-                      )}
-                    </tr>
-                  ))}
+                  {document.invoice.items.map((item, idx) => {
+                    const bonusQty = item.bonusQty ?? 0;
+                    return (
+                      <tr key={item.id}>
+                        <td className="py-2.5 px-3 border-l border-[#E6E4DD] text-center tabular-nums">
+                          {idx + 1}
+                        </td>
+                        <td className="py-2.5 px-3 border-l border-[#E6E4DD] font-medium" dir="ltr">
+                          {item.productName}
+                        </td>
+                        <td className="py-2.5 px-3 border-l border-[#E6E4DD] text-center font-latin" dir="ltr">
+                          {formatExpiryDisplay(item.expiryDate)}
+                        </td>
+                        <td className="py-2.5 px-3 border-l border-[#E6E4DD] text-center tabular-nums font-semibold">
+                          {formatNumber(item.quantity)}
+                        </td>
+                        <td className="py-2.5 px-3 border-l border-[#E6E4DD] text-center tabular-nums">
+                          {bonusQty > 0 ? (
+                            <span className="font-semibold text-[#047857]">
+                              {formatNumber(bonusQty)} (بدون قیمت)
+                            </span>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 border-l border-[#E6E4DD] text-center">
+                          {item.unit}
+                        </td>
+                        {isAdmin && (
+                          <>
+                            <td className="py-2.5 px-3 border-l border-[#E6E4DD] text-center tabular-nums">
+                              {item.salePrice !== null
+                                ? formatToman(item.salePrice)
+                                : 'در انتظار ثبت قیمت'}
+                            </td>
+                            <td className="py-2.5 px-3 text-center tabular-nums font-semibold">
+                              {item.salePrice !== null
+                                ? formatToman(item.salePrice * item.quantity)
+                                : '—'}
+                            </td>
+                          </>
+                        )}
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
 
               {isAdmin && (
                 <div className="flex justify-end text-xs">
                   <div className="bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-5 py-3 tabular-nums">
-                    <span className="text-[#64645F] ml-2">مبلغ قابل پرداخت:</span>
+                    <span className="text-[#64645F] ml-2">مبلغ قابل پرداخت (اشانتیون رایگان):</span>
                     <strong className="text-sm text-[#0F3D3E]">
                       {formatToman(
                         document.invoice.items.reduce(
@@ -320,6 +379,7 @@ export const PrintDocumentModal: React.FC<PrintDocumentModalProps> = ({
             </>
           )}
 
+          {/* Itemized Table: PROFIT_LOSS */}
           {document.type === 'PROFIT_LOSS' && pnlSummary && isAdmin && (
             <table className="w-full text-right border-collapse border border-[#E6E4DD] text-xs">
               <thead>
@@ -372,7 +432,14 @@ export const PrintDocumentModal: React.FC<PrintDocumentModalProps> = ({
                             -{formatNumber(Math.abs(r.quantity))}
                           </span>
                         ) : (
-                          formatNumber(r.quantity)
+                          <div>
+                            <div>{formatNumber(r.quantity)}</div>
+                            {r.bonusQty > 0 && (
+                              <div className="text-[10px] text-[#047857]">
+                                + {formatNumber(r.bonusQty)} اشانتیون
+                              </div>
+                            )}
+                          </div>
                         )}
                       </td>
                       <td className="py-2 px-3 border-l border-[#E6E4DD] tabular-nums">

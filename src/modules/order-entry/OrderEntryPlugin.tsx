@@ -3,34 +3,63 @@ import {
   CheckCircle2,
   ClipboardList,
   Clock,
+  MapPin,
+  Phone,
   Plus,
   Search,
   ShoppingBag,
   Trash2,
+  UserPlus,
+  X,
   XCircle,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { formatNumber } from '../../core/domainLogic';
-import type { GlobalPluginComponentProps } from '../../core/types';
+import { formatNumber, formatToman, getTodayIsoDate } from '../../core/domainLogic';
+import {
+  DELIVERY_TIME_WINDOWS,
+  type Customer,
+  type GlobalPluginComponentProps,
+} from '../../core/types';
 
 interface OrderBasketRow {
   productName: string;
   quantity: string;
+  bonusQty: string;
+  unitSalePrice: string;
 }
 
+const CUSTOM_WINDOW_VALUE = '__CUSTOM__';
+
 /**
- * Blind-Inventory Order Entry Plugin ("ثبت سفارش"):
+ * Upgraded Blind-Inventory Order Entry Plugin ("ثبت سفارش"):
  * Accessible ONLY to MARKETER and ADMIN.
- * Strictly renders product names ONLY from the 37-product catalog —
- * ZERO stock quantities, ZERO expiry dates, ZERO warehouse details, ZERO prices.
+ * Strictly renders product names ONLY from the real 49-product catalog —
+ * ZERO stock quantities, ZERO expiry dates, ZERO warehouse details, ZERO purchase prices.
  */
 export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
   currentUser,
 }) => {
-  const { state, submitCustomerOrder } = useApp();
+  const { state, addCustomer, submitCustomerOrder } = useApp();
 
+  // Customer selector & inline "+ افزودن خریدار جدید" modal state
+  const [customerSearch, setCustomerSearch] = useState('');
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
+  const [newCustModalOpen, setNewCustModalOpen] = useState(false);
+  const [newCustName, setNewCustName] = useState('');
+  const [newCustPhone, setNewCustPhone] = useState('');
+  const [newCustAddress, setNewCustAddress] = useState('');
+  const [newCustError, setNewCustError] = useState<string | null>(null);
+
+  // Delivery & payment terms
+  const [paymentTermDays, setPaymentTermDays] = useState('0');
+  const [requestedDeliveryDate, setRequestedDeliveryDate] = useState(getTodayIsoDate());
+  const [deliveryWindowOption, setDeliveryWindowOption] = useState(
+    DELIVERY_TIME_WINDOWS[0],
+  );
+  const [customDeliveryWindow, setCustomDeliveryWindow] = useState('');
+
+  // Product catalog search & basket
   const [productSearch, setProductSearch] = useState('');
-  const [customerName, setCustomerName] = useState('');
   const [basket, setBasket] = useState<OrderBasketRow[]>([]);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
@@ -45,6 +74,22 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
     );
   }
 
+  const filteredCustomers = useMemo(() => {
+    const q = customerSearch.trim().toLowerCase();
+    if (!q) return state.customers;
+    return state.customers.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.phone.includes(q) ||
+        c.address.toLowerCase().includes(q),
+    );
+  }, [state.customers, customerSearch]);
+
+  const selectedCustomer: Customer | undefined = useMemo(
+    () => state.customers.find((c) => c.id === selectedCustomerId),
+    [state.customers, selectedCustomerId],
+  );
+
   const filteredCatalog = useMemo(() => {
     const q = productSearch.trim().toLowerCase();
     if (!q) return state.productCatalog;
@@ -56,12 +101,40 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
     [basket],
   );
 
-  // Recent orders submitted by the current user (strictly blind — no prices, no warehouses, no batches)
   const myRecentOrders = useMemo(() => {
     return state.customerOrders.filter(
       (ord) => ord.createdByUserId === currentUser.id,
     );
   }, [state.customerOrders, currentUser.id]);
+
+  const basketGrandTotal = useMemo(() => {
+    return basket.reduce((sum, row) => {
+      const qty = Number(row.quantity) || 0;
+      const price = Number(row.unitSalePrice) || 0;
+      if (qty > 0 && price > 0) return sum + qty * price;
+      return sum;
+    }, 0);
+  }, [basket]);
+
+  const handleCreateCustomer = (e: React.FormEvent) => {
+    e.preventDefault();
+    setNewCustError(null);
+    const res = addCustomer({
+      name: newCustName,
+      phone: newCustPhone,
+      address: newCustAddress,
+    });
+    if (!res.ok || !res.customer) {
+      setNewCustError(res.error ?? 'خطا در ثبت خریدار جدید.');
+      return;
+    }
+    setSelectedCustomerId(res.customer.id);
+    setNewCustName('');
+    setNewCustPhone('');
+    setNewCustAddress('');
+    setNewCustModalOpen(false);
+    setFeedback(null);
+  };
 
   const handleAddProduct = (productName: string) => {
     setFeedback(null);
@@ -75,14 +148,21 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
             : row,
         );
       }
-      return [...prev, { productName, quantity: '1' }];
+      return [
+        ...prev,
+        { productName, quantity: '1', bonusQty: '0', unitSalePrice: '' },
+      ];
     });
   };
 
-  const handleQtyChange = (productName: string, value: string) => {
+  const handleRowChange = (
+    productName: string,
+    field: 'quantity' | 'bonusQty' | 'unitSalePrice',
+    value: string,
+  ) => {
     setBasket((prev) =>
       prev.map((row) =>
-        row.productName === productName ? { ...row, quantity: value } : row,
+        row.productName === productName ? { ...row, [field]: value } : row,
       ),
     );
   };
@@ -95,10 +175,40 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
     e.preventDefault();
     setFeedback(null);
 
-    if (!customerName.trim()) {
+    if (!selectedCustomer) {
       setFeedback({
         type: 'error',
-        text: 'لطفاً نام خریدار / کلینیک / پزشک را وارد کنید.',
+        text: 'لطفاً ابتدا خریدار را انتخاب یا خریدار جدید اضافه کنید.',
+      });
+      return;
+    }
+
+    const termDays = Number(paymentTermDays);
+    if (!Number.isInteger(termDays) || termDays < 0) {
+      setFeedback({
+        type: 'error',
+        text: 'مهلت پرداخت (به روز) باید عدد صحیح و نامنفی باشد.',
+      });
+      return;
+    }
+
+    if (!requestedDeliveryDate.trim()) {
+      setFeedback({
+        type: 'error',
+        text: 'لطفاً تاریخ تحویل محصول را مشخص کنید.',
+      });
+      return;
+    }
+
+    const finalDeliveryWindow =
+      deliveryWindowOption === CUSTOM_WINDOW_VALUE
+        ? customDeliveryWindow.trim()
+        : deliveryWindowOption;
+
+    if (!finalDeliveryWindow) {
+      setFeedback({
+        type: 'error',
+        text: 'لطفاً بازه زمانی تحویل را مشخص کنید.',
       });
       return;
     }
@@ -111,9 +221,18 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
       return;
     }
 
-    const parsedItems: Array<{ productName: string; requestedQty: number }> = [];
+    const parsedItems: Array<{
+      productName: string;
+      requestedQty: number;
+      bonusQty: number;
+      unitSalePrice: number;
+    }> = [];
+
     for (const row of basket) {
       const qtyNum = Number(row.quantity);
+      const bonusNum = row.bonusQty.trim() === '' ? 0 : Number(row.bonusQty);
+      const priceNum = Number(row.unitSalePrice);
+
       if (!Number.isInteger(qtyNum) || qtyNum <= 0) {
         setFeedback({
           type: 'error',
@@ -121,14 +240,37 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
         });
         return;
       }
+      if (!Number.isInteger(bonusNum) || bonusNum < 0) {
+        setFeedback({
+          type: 'error',
+          text: `تعداد اشانتیون برای ${row.productName} باید عدد صحیح نامنفی باشد.`,
+        });
+        return;
+      }
+      if (!Number.isFinite(priceNum) || priceNum <= 0) {
+        setFeedback({
+          type: 'error',
+          text: `لطفاً قیمت فروش واحد معتبر (تومان) برای ${row.productName} وارد کنید.`,
+        });
+        return;
+      }
+
       parsedItems.push({
         productName: row.productName,
         requestedQty: qtyNum,
+        bonusQty: bonusNum,
+        unitSalePrice: priceNum,
       });
     }
 
     const res = submitCustomerOrder({
-      customerName: customerName.trim(),
+      customerId: selectedCustomer.id,
+      customerName: selectedCustomer.name,
+      customerPhone: selectedCustomer.phone,
+      customerAddress: selectedCustomer.address,
+      paymentTermDays: termDays,
+      requestedDeliveryDate,
+      deliveryTimeWindow: finalDeliveryWindow,
       items: parsedItems,
     });
 
@@ -142,10 +284,13 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
 
     setFeedback({
       type: 'success',
-      text: `سفارش فروش ${res.order.orderNumber} برای «${res.order.customerName}» با موفقیت ثبت شد و جهت تایید مدیریت ارسال گردید.`,
+      text: `سفارش فروش ${res.order.orderNumber} برای «${res.order.customerName}» با موفقیت ثبت شد و به کارتابل مدیریت ارسال گردید.`,
     });
-    setCustomerName('');
     setBasket([]);
+    setPaymentTermDays('0');
+    setRequestedDeliveryDate(getTodayIsoDate());
+    setDeliveryWindowOption(DELIVERY_TIME_WINDOWS[0]);
+    setCustomDeliveryWindow('');
   };
 
   return (
@@ -157,8 +302,8 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Right Column (RTL start): Searchable 37-Product Catalog (Names ONLY) */}
-        <section className="lg:col-span-6 bg-white border border-[#E6E4DD] rounded-xl overflow-hidden">
+        {/* Right Column (RTL start): Searchable 49-Product Catalog (Names ONLY) */}
+        <section className="lg:col-span-5 bg-white border border-[#E6E4DD] rounded-xl overflow-hidden">
           <div className="p-4 sm:p-5 border-b border-[#E6E4DD] space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-bold text-[#18181B]">
@@ -185,7 +330,7 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
             </div>
           </div>
 
-          <div className="max-h-[520px] overflow-y-auto divide-y divide-[#E6E4DD]">
+          <div className="max-h-[580px] overflow-y-auto divide-y divide-[#E6E4DD]">
             {filteredCatalog.length === 0 ? (
               <div className="p-8 text-center text-xs text-[#64645F]">
                 محصولی با این نام یافت نشد.
@@ -227,8 +372,8 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
           </div>
         </section>
 
-        {/* Left Column (RTL end): Order Form & Selected Items */}
-        <section className="lg:col-span-6 space-y-6">
+        {/* Left Column (RTL end): Customer Directory, Delivery/Payment Terms & Line Items */}
+        <section className="lg:col-span-7 space-y-6">
           <form
             onSubmit={handleSubmitOrder}
             className="bg-white border border-[#E6E4DD] rounded-xl p-5 sm:p-6 space-y-5"
@@ -237,7 +382,7 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
               <div className="flex items-center gap-2">
                 <ShoppingBag className="w-4 h-4 text-[#1D4ED8]" aria-hidden="true" />
                 <h2 className="text-sm font-bold text-[#18181B]">
-                  اقلام سفارش و مشخصات خریدار
+                  مشخصات خریدار، شرایط تحویل و اقلام سفارش
                 </h2>
               </div>
               <span className="text-xs text-[#64645F] tabular-nums">
@@ -245,28 +390,169 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
               </span>
             </div>
 
-            {/* Customer Name */}
-            <div>
-              <label
-                htmlFor="order-customer-name"
-                className="block text-xs font-medium text-[#18181B] mb-1.5"
-              >
-                نام خریدار / کلینیک / پزشک
-              </label>
-              <input
-                id="order-customer-name"
-                type="text"
-                value={customerName}
-                onChange={(e) => setCustomerName(e.target.value)}
-                placeholder="مثلاً: کلینیک تخصصی زیبایی نیلوفر"
-                className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
-              />
+            {/* 1. Customer Selection Directory */}
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label
+                  htmlFor="order-customer-select"
+                  className="text-xs font-semibold text-[#18181B]"
+                >
+                  انتخاب خریدار
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewCustError(null);
+                    setNewCustModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#1D4ED8]/25 rounded-lg transition-colors"
+                >
+                  <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>+ افزودن خریدار جدید</span>
+                </button>
+              </div>
+
+              {state.customers.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                  <div className="sm:col-span-5 relative">
+                    <Search
+                      className="w-3.5 h-3.5 text-[#64645F] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="search"
+                      aria-label="جستجوی خریدار"
+                      value={customerSearch}
+                      onChange={(e) => setCustomerSearch(e.target.value)}
+                      placeholder="جستجوی نام یا تلفن خریدار..."
+                      className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg pr-8 pl-3 py-2 text-xs focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
+                    />
+                  </div>
+                  <div className="sm:col-span-7">
+                    <select
+                      id="order-customer-select"
+                      value={selectedCustomerId}
+                      onChange={(e) => setSelectedCustomerId(e.target.value)}
+                      className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
+                    >
+                      <option value="">— انتخاب خریدار از لیست —</option>
+                      {filteredCustomers.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} ({c.phone})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              {state.customers.length === 0 && (
+                <div className="bg-[#F8F7F4] border border-dashed border-[#E6E4DD] rounded-lg p-4 text-center text-xs text-[#64645F]">
+                  هنوز خریداری ثبت نشده است. روی دکمه «+ افزودن خریدار جدید» کلیک کنید.
+                </div>
+              )}
+
+              {selectedCustomer && (
+                <div className="bg-[#EFF6FF]/60 border border-[#1D4ED8]/20 rounded-lg px-4 py-3 text-xs space-y-1">
+                  <div className="font-bold text-[#18181B]">{selectedCustomer.name}</div>
+                  <div className="flex flex-wrap items-center gap-4 text-[#64645F]">
+                    <span className="inline-flex items-center gap-1">
+                      <Phone className="w-3.5 h-3.5 text-[#1D4ED8]" aria-hidden="true" />
+                      <span dir="ltr" className="font-latin">
+                        {selectedCustomer.phone}
+                      </span>
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <MapPin className="w-3.5 h-3.5 text-[#1D4ED8]" aria-hidden="true" />
+                      <span>{selectedCustomer.address}</span>
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
 
-            {/* Selected Items */}
+            {/* 2. Delivery & Payment Terms (shown after selecting Customer) */}
+            {selectedCustomer && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 p-4 bg-[#F8F7F4] border border-[#E6E4DD] rounded-xl">
+                <div>
+                  <label
+                    htmlFor="order-payment-term"
+                    className="block text-[11px] font-semibold text-[#18181B] mb-1"
+                  >
+                    مهلت پرداخت (به روز)
+                  </label>
+                  <input
+                    id="order-payment-term"
+                    type="number"
+                    min={0}
+                    step={1}
+                    value={paymentTermDays}
+                    onChange={(e) => setPaymentTermDays(e.target.value)}
+                    placeholder="مثلاً 0، 15 یا 30"
+                    className="w-full bg-white border border-[#E6E4DD] rounded-lg px-3 py-2 text-xs tabular-nums focus:outline-none focus:border-[#1D4ED8]"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="order-delivery-date"
+                    className="block text-[11px] font-semibold text-[#18181B] mb-1"
+                  >
+                    تاریخ تحویل محصول
+                  </label>
+                  <input
+                    id="order-delivery-date"
+                    type="date"
+                    dir="ltr"
+                    value={requestedDeliveryDate}
+                    onChange={(e) => setRequestedDeliveryDate(e.target.value)}
+                    className="w-full bg-white border border-[#E6E4DD] rounded-lg px-3 py-2 text-xs font-latin text-left focus:outline-none focus:border-[#1D4ED8]"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="order-delivery-window"
+                    className="block text-[11px] font-semibold text-[#18181B] mb-1"
+                  >
+                    بازه زمانی تحویل
+                  </label>
+                  <select
+                    id="order-delivery-window"
+                    value={deliveryWindowOption}
+                    onChange={(e) => setDeliveryWindowOption(e.target.value)}
+                    className="w-full bg-white border border-[#E6E4DD] rounded-lg px-2.5 py-2 text-xs focus:outline-none focus:border-[#1D4ED8]"
+                  >
+                    {DELIVERY_TIME_WINDOWS.map((w) => (
+                      <option key={w} value={w}>
+                        {w}
+                      </option>
+                    ))}
+                    <option value={CUSTOM_WINDOW_VALUE}>بازه دلخواه...</option>
+                  </select>
+                  {deliveryWindowOption === CUSTOM_WINDOW_VALUE && (
+                    <input
+                      type="text"
+                      aria-label="بازه زمانی تحویل دلخواه"
+                      value={customDeliveryWindow}
+                      onChange={(e) => setCustomDeliveryWindow(e.target.value)}
+                      placeholder="مثلاً ۹ تا ۱۱ صبح"
+                      className="mt-1.5 w-full bg-white border border-[#E6E4DD] rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#1D4ED8]"
+                    />
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* 3. Selected Product Line Items (Qty + Bonus + Unit Sale Price) */}
             <div className="space-y-2.5">
-              <div className="text-xs font-medium text-[#18181B]">
-                محصولات انتخاب‌شده و تعداد درخواستی
+              <div className="flex items-center justify-between">
+                <div className="text-xs font-semibold text-[#18181B]">
+                  اقلام سفارش (تعداد، اشانتیون و قیمت فروش واحد)
+                </div>
+                <span className="text-[11px] text-[#64645F]">
+                  قیمت اشانتیون همواره ۰ تومان محاسبه می‌شود
+                </span>
               </div>
 
               {basket.length === 0 ? (
@@ -274,47 +560,124 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
                   از فهرست سمت راست، محصولات مورد نظر را انتخاب کنید تا به این لیست اضافه شوند.
                 </div>
               ) : (
-                <div className="divide-y divide-[#E6E4DD] border border-[#E6E4DD] rounded-lg">
-                  {basket.map((row) => (
-                    <div
-                      key={row.productName}
-                      className="px-4 py-3 flex items-center justify-between gap-3 bg-white"
-                    >
-                      <span
-                        dir="ltr"
-                        className="text-sm font-semibold text-[#18181B] flex-1 text-left"
+                <div className="divide-y divide-[#E6E4DD] border border-[#E6E4DD] rounded-xl overflow-hidden">
+                  {basket.map((row) => {
+                    const lineTotal =
+                      (Number(row.quantity) || 0) * (Number(row.unitSalePrice) || 0);
+                    return (
+                      <div
+                        key={row.productName}
+                        className="p-3.5 bg-white space-y-2.5"
                       >
-                        {row.productName}
-                      </span>
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            dir="ltr"
+                            className="text-sm font-bold text-[#18181B] text-left"
+                          >
+                            {row.productName}
+                          </span>
+                          <div className="flex items-center gap-3">
+                            {lineTotal > 0 && (
+                              <span className="text-xs font-semibold text-[#1D4ED8] tabular-nums">
+                                جمع ردیف: {formatToman(lineTotal)}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveProduct(row.productName)}
+                              aria-label={`حذف ${row.productName} از سفارش`}
+                              className="p-1 text-[#64645F] hover:text-[#DC2626] rounded"
+                            >
+                              <Trash2 className="w-4 h-4" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
 
-                      <div className="flex items-center gap-2">
-                        <label
-                          htmlFor={`order-qty-${row.productName}`}
-                          className="text-xs text-[#64645F]"
-                        >
-                          تعداد:
-                        </label>
-                        <input
-                          id={`order-qty-${row.productName}`}
-                          type="number"
-                          min={1}
-                          value={row.quantity}
-                          onChange={(e) =>
-                            handleQtyChange(row.productName, e.target.value)
-                          }
-                          className="w-20 bg-[#F8F7F4] border border-[#E6E4DD] rounded-md px-2.5 py-1.5 text-sm text-center tabular-nums focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveProduct(row.productName)}
-                          aria-label={`حذف ${row.productName} از سفارش`}
-                          className="p-1.5 text-[#64645F] hover:text-[#DC2626] rounded-md"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                          <div className="sm:col-span-3">
+                            <label
+                              htmlFor={`order-qty-${row.productName}`}
+                              className="block text-[11px] text-[#64645F] mb-1"
+                            >
+                              تعداد
+                            </label>
+                            <input
+                              id={`order-qty-${row.productName}`}
+                              type="number"
+                              min={1}
+                              step={1}
+                              value={row.quantity}
+                              onChange={(e) =>
+                                handleRowChange(
+                                  row.productName,
+                                  'quantity',
+                                  e.target.value,
+                                )
+                              }
+                              className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-md px-2.5 py-1.5 text-xs text-center tabular-nums focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-3">
+                            <label
+                              htmlFor={`order-bonus-${row.productName}`}
+                              className="block text-[11px] text-[#64645F] mb-1"
+                            >
+                              اشانتیون
+                            </label>
+                            <input
+                              id={`order-bonus-${row.productName}`}
+                              type="number"
+                              min={0}
+                              step={1}
+                              value={row.bonusQty}
+                              onChange={(e) =>
+                                handleRowChange(
+                                  row.productName,
+                                  'bonusQty',
+                                  e.target.value,
+                                )
+                              }
+                              className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-md px-2.5 py-1.5 text-xs text-center tabular-nums focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-6">
+                            <label
+                              htmlFor={`order-price-${row.productName}`}
+                              className="block text-[11px] text-[#64645F] mb-1"
+                            >
+                              قیمت فروش واحد (تومان)
+                            </label>
+                            <input
+                              id={`order-price-${row.productName}`}
+                              type="number"
+                              min={1}
+                              value={row.unitSalePrice}
+                              onChange={(e) =>
+                                handleRowChange(
+                                  row.productName,
+                                  'unitSalePrice',
+                                  e.target.value,
+                                )
+                              }
+                              placeholder="مثلاً 12000000"
+                              className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-md px-2.5 py-1.5 text-xs tabular-nums focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
+                            />
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
+                </div>
+              )}
+
+              {basketGrandTotal > 0 && (
+                <div className="flex items-center justify-between bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-4 py-2.5 text-xs">
+                  <span className="text-[#64645F]">جمع کل مبلغ سفارش (بدون اشانتیون):</span>
+                  <strong className="text-sm text-[#18181B] tabular-nums">
+                    {formatToman(basketGrandTotal)}
+                  </strong>
                 </div>
               )}
             </div>
@@ -322,10 +685,10 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
             {feedback && (
               <div
                 role={feedback.type === 'error' ? 'alert' : 'status'}
-                className={`text-xs rounded-lg px-4 py-3 border flex items-center gap-2 ${
-                  feedback.type === 'success'
-                    ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
-                    : 'bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]'
+                className={`rounded-lg px-4 py-3 text-xs flex items-center gap-2 border ${
+                  feedback.type === 'error'
+                    ? 'bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]'
+                    : 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
                 }`}
               >
                 {feedback.type === 'success' && (
@@ -335,38 +698,74 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
               </div>
             )}
 
-            <div className="pt-2">
-              <button
-                type="submit"
-                className="w-full py-3 px-6 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors shadow-sm"
-              >
-                ثبت سفارش
-              </button>
-            </div>
+            <button
+              type="submit"
+              className="w-full py-3 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-sm font-semibold rounded-xl transition-colors"
+            >
+              ثبت سفارش
+            </button>
           </form>
 
-          {/* Blind Recent Orders Status List (NO stock, NO warehouse, NO expiry, NO price) */}
-          {myRecentOrders.length > 0 && (
-            <div className="bg-white border border-[#E6E4DD] rounded-xl overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-[#E6E4DD] flex items-center gap-2">
-                <ClipboardList className="w-4 h-4 text-[#64645F]" aria-hidden="true" />
-                <h3 className="text-xs font-bold text-[#18181B]">
+          {/* Blind Recent Orders Status */}
+          <div className="bg-white border border-[#E6E4DD] rounded-xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#E6E4DD] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <ClipboardList className="w-4 h-4 text-[#1D4ED8]" aria-hidden="true" />
+                <h2 className="text-xs font-bold text-[#18181B]">
                   سفارش‌های ثبت‌شده توسط شما ({formatNumber(myRecentOrders.length)})
-                </h3>
+                </h2>
               </div>
+            </div>
+
+            {myRecentOrders.length === 0 ? (
+              <div className="p-6 text-center text-xs text-[#64645F]">
+                هنوز سفارشی ثبت نکرده‌اید.
+              </div>
+            ) : (
               <div className="divide-y divide-[#E6E4DD]">
-                {myRecentOrders.slice(0, 6).map((ord) => (
-                  <div key={ord.id} className="px-5 py-3.5 space-y-1.5 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span dir="ltr" className="font-latin font-bold text-[#18181B]">
+                {myRecentOrders.map((ord) => (
+                  <div
+                    key={ord.id}
+                    className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          dir="ltr"
+                          className="font-latin font-semibold text-[#18181B]"
+                        >
                           {ord.orderNumber}
                         </span>
                         <span className="text-[#64645F]">·</span>
                         <span className="font-medium text-[#18181B]">
                           {ord.customerName}
                         </span>
+                        <span className="text-[#64645F]">·</span>
+                        <span className="text-[#64645F]">
+                          تحویل:{' '}
+                          <span dir="ltr" className="font-latin">
+                            {ord.requestedDeliveryDate}
+                          </span>{' '}
+                          ({ord.deliveryTimeWindow})
+                        </span>
                       </div>
+                      <div className="text-[11px] text-[#64645F] flex flex-wrap gap-x-3 gap-y-0.5">
+                        {ord.items.map((it) => (
+                          <span key={it.id}>
+                            <strong dir="ltr" className="inline-block text-[#18181B]">
+                              {it.productName}
+                            </strong>{' '}
+                            ({formatNumber(it.requestedQty)} عدد
+                            {it.bonusQty > 0
+                              ? ` + ${formatNumber(it.bonusQty)} اشانتیون`
+                              : ''}
+                            )
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
                       {ord.status === 'PENDING_REVIEW' ? (
                         <span className="inline-flex items-center gap-1 text-[#B45309] font-medium">
                           <Clock className="w-3.5 h-3.5" aria-hidden="true" />
@@ -375,32 +774,134 @@ export const OrderEntryPlugin: React.FC<GlobalPluginComponentProps> = ({
                       ) : ord.status === 'PROCESSED' ? (
                         <span className="inline-flex items-center gap-1 text-[#047857] font-medium">
                           <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>بررسی و ثبت شد</span>
+                          <span>تایید و فاکتور صادر شد</span>
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 text-[#DC2626] font-medium">
                           <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>رد شد</span>
+                          <span>
+                            {ord.status === 'PARTIALLY_REJECTED'
+                              ? 'دارای قلم ردشده (کارتابل بازاریاب)'
+                              : 'رد شده (کارتابل بازاریاب)'}
+                          </span>
                         </span>
                       )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[#64645F]">
-                      {ord.items.map((it) => (
-                        <span key={it.id} className="tabular-nums">
-                          <span dir="ltr" className="font-medium text-[#18181B] inline-block">
-                            {it.productName}
-                          </span>{' '}
-                          ({formatNumber(it.requestedQty)} عدد)
-                        </span>
-                      ))}
                     </div>
                   </div>
                 ))}
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </section>
       </div>
+
+      {/* Inline "+ افزودن خریدار جدید" Modal */}
+      {newCustModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="new-customer-modal-title"
+        >
+          <div className="w-full max-w-md bg-white border border-[#E6E4DD] rounded-xl overflow-hidden shadow-lg">
+            <div className="px-5 py-4 border-b border-[#E6E4DD] flex items-center justify-between">
+              <h2
+                id="new-customer-modal-title"
+                className="text-sm font-bold text-[#18181B]"
+              >
+                افزودن خریدار جدید
+              </h2>
+              <button
+                type="button"
+                aria-label="بستن پنجره افزودن خریدار"
+                onClick={() => setNewCustModalOpen(false)}
+                className="p-1 text-[#64645F] hover:text-[#18181B]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateCustomer} className="p-5 space-y-4">
+              <div>
+                <label
+                  htmlFor="new-cust-name"
+                  className="block text-xs font-medium text-[#18181B] mb-1"
+                >
+                  نام خریدار / کلینیک / پزشک
+                </label>
+                <input
+                  id="new-cust-name"
+                  type="text"
+                  value={newCustName}
+                  onChange={(e) => setNewCustName(e.target.value)}
+                  placeholder="مثلاً: کلینیک تخصصی زیبایی سپهر"
+                  className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="new-cust-phone"
+                  className="block text-xs font-medium text-[#18181B] mb-1"
+                >
+                  شماره تلفن
+                </label>
+                <input
+                  id="new-cust-phone"
+                  type="tel"
+                  dir="ltr"
+                  value={newCustPhone}
+                  onChange={(e) => setNewCustPhone(e.target.value)}
+                  placeholder="09121234567"
+                  className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-sm font-latin text-left focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="new-cust-address"
+                  className="block text-xs font-medium text-[#18181B] mb-1"
+                >
+                  آدرس
+                </label>
+                <textarea
+                  id="new-cust-address"
+                  rows={3}
+                  value={newCustAddress}
+                  onChange={(e) => setNewCustAddress(e.target.value)}
+                  placeholder="نشانی دقیق تحویل..."
+                  className="w-full bg-[#F8F7F4] border border-[#E6E4DD] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#1D4ED8] focus:bg-white"
+                />
+              </div>
+
+              {newCustError && (
+                <div
+                  role="alert"
+                  className="bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-xs rounded-lg px-3 py-2"
+                >
+                  {newCustError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setNewCustModalOpen(false)}
+                  className="px-4 py-2 text-xs font-medium text-[#64645F] border border-[#E6E4DD] rounded-lg hover:bg-[#F8F7F4]"
+                >
+                  انصراف
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg"
+                >
+                  ذخیره و انتخاب خریدار
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </main>
   );
 };
